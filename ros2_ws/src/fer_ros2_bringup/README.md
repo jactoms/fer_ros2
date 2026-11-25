@@ -91,6 +91,12 @@ ros2_control overlay (component name `fer_hardware`):
 - `urdf/control/fer_mujoco.ros2_control.xacro` — `mujoco_ros2_control/MujocoSystemInterface`,
   plus `urdf/mujoco/fer_mujoco_inputs.xacro` (actuators, joint dynamics, gravity compensation)
 
+The MuJoCo joint damping and friction loss come from upstream `dynamics.yaml` (`mu_viscous`,
+`friction`). The environment variables `FER_SIM_DAMPING` and `FER_SIM_FRICTION` override them
+(one value for all joints, or 7 comma-separated). Unset, nothing changes. Example, damping off
+and the friction identified by Gaz et al. 2019 (RA-L 4(4)):
+`FER_SIM_DAMPING=0 FER_SIM_FRICTION=0.27,0.44,0.32,0.64,0.42,0.15,0.28`.
+
 `hardware:=none` produces the plain upstream model. Upstream's own
 `ros2_control` argument must stay `false`.
 

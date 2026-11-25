@@ -82,9 +82,20 @@
 
                     <xacro:property name="calc_armature" value="${dyn['motor_inertia'] * (dyn['gear_ratio'] * dyn['gear_ratio'])}"/>
 
+                    <!-- Optional override of the joint damping (mu_viscous, N·m·s/rad) and friction
+                         loss (friction, N·m) from dynamics.yaml, MuJoCo only: environment variables
+                         FER_SIM_DAMPING / FER_SIM_FRICTION, one value for all joints or 7
+                         comma-separated values. Unset = the dynamics.yaml values. -->
+                    <xacro:property name="env_damp" value="$(optenv FER_SIM_DAMPING none)"/>
+                    <xacro:property name="env_fric" value="$(optenv FER_SIM_FRICTION none)"/>
+                    <xacro:property name="damp_list" value="${str(env_damp).split(',')}"/>
+                    <xacro:property name="fric_list" value="${str(env_fric).split(',')}"/>
+                    <xacro:property name="sim_damp" value="${dyn['mu_viscous'] if str(env_damp) == 'none' else float(damp_list[0 if len(damp_list) == 1 else joint_num - 1])}"/>
+                    <xacro:property name="sim_fric" value="${dyn['friction'] if str(env_fric) == 'none' else float(fric_list[0 if len(fric_list) == 1 else joint_num - 1])}"/>
+
                     <modify_element type="joint" name="${prefix}joint${joint_num}"
-                            damping="${dyn['mu_viscous']}"
-                            frictionloss="${dyn['friction']}"
+                            damping="${sim_damp}"
+                            frictionloss="${sim_fric}"
                             armature="${calc_armature}"/>
                 </xacro:macro>
 
