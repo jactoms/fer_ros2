@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <deque>
 #include <stdexcept>
 
 #include "fer_moveit/core/follow_law.hpp"
@@ -69,6 +70,99 @@ TEST(FollowLaw, AngularSpeedIsCapped)
   const auto twist = follow_twist(at(0, 0, 0), goal, Eigen::Vector3d::Zero(), {});
   EXPECT_NEAR(twist.tail<3>().norm(), 0.5, 1e-12);
   EXPECT_GT(twist(3), 0.0);
+}
+
+TEST(ApproachSpeed, OffIsGainTimesDistance)
+{
+  const FollowGains gains;  // approach_acceleration 0
+  for (const double d : {0.0, 0.01, 0.3, 2.0})
+  {
+    EXPECT_NEAR(approach_speed(d, gains), 2.0 * d, 1e-12);
+  }
+}
+
+TEST(ApproachSpeed, ProportionalNearTheGoalSquareRootFarAway)
+{
+  FollowGains gains;
+  gains.approach_acceleration = 1.0;  // switch at d0 = a / gain² = 0.25 m
+  EXPECT_NEAR(approach_speed(0.1, gains), 0.2, 1e-12);
+  EXPECT_NEAR(approach_speed(0.25, gains), 0.5, 1e-12);
+  EXPECT_NEAR(approach_speed(1.0, gains), std::sqrt(2.0 * (1.0 - 0.125)), 1e-12);
+  EXPECT_LT(approach_speed(1.0, gains), 2.0 * 1.0);  // slower than the plain law
+}
+
+TEST(ApproachSpeed, ContinuousWithAContinuousSlopeAtTheSwitch)
+{
+  FollowGains gains;
+  gains.approach_acceleration = 1.5;
+  const double d0 = 1.5 / 4.0;
+  const double h = 1e-7;
+  EXPECT_NEAR(approach_speed(d0 - h, gains), approach_speed(d0 + h, gains), 1e-6);
+  const double below = (approach_speed(d0, gains) - approach_speed(d0 - h, gains)) / h;
+  const double above = (approach_speed(d0 + h, gains) - approach_speed(d0, gains)) / h;
+  EXPECT_NEAR(below, 2.0, 1e-4);
+  EXPECT_NEAR(above, 2.0, 1e-4);
+}
+
+TEST(ApproachSpeed, CanAlwaysBrakeToZeroBeforeTheGoal)
+{
+  // Stopping distance v² / 2a at the commanded speed never exceeds the distance left.
+  FollowGains gains;
+  gains.approach_acceleration = 0.8;
+  for (double d = 0.0; d < 3.0; d += 0.001)
+  {
+    const double v = approach_speed(d, gains);
+    EXPECT_LE(v * v / (2.0 * 0.8), d + 1e-12) << "d = " << d;
+  }
+}
+
+TEST(FollowLaw, ApproachSpeedAlongTheErrorPlusFeedforwardThenCapped)
+{
+  FollowGains gains;
+  gains.approach_acceleration = 1.0;
+  gains.max_speed = 10.0;
+  // 0.6 m off along (3, 4, 0) / 5, goal moving at 0.1 m/s in z.
+  const auto twist =
+    follow_twist(at(0, 0, 0), at(0.36, 0.48, 0), Eigen::Vector3d(0, 0, 0.1), gains);
+  const double s = approach_speed(0.6, gains);
+  EXPECT_NEAR(twist(0), 0.6 * s, 1e-12);
+  EXPECT_NEAR(twist(1), 0.8 * s, 1e-12);
+  EXPECT_NEAR(twist(2), 0.1, 1e-12);
+  gains.max_speed = 0.25;
+  EXPECT_NEAR(
+    follow_twist(at(0, 0, 0), at(0.36, 0.48, 0), Eigen::Vector3d::Zero(), gains).head<3>().norm(),
+    0.25, 1e-12);
+}
+
+TEST(FollowLaw, ApproachOvershootsLessOnADelayedAccelerationLimitedArm)
+{
+  // 1-D TCP 0.5 m from a still goal; the arm reaches each commanded speed 0.2 s late and at
+  // most 1 m/s². The plain law commands speeds it cannot brake from in time and overshoots
+  // (about 26 mm); the brake-aware law at the arm's deceleration a third of that.
+  auto overshoot = [](double approach_acceleration)
+  {
+    FollowGains gains;
+    gains.max_speed = 10.0;
+    gains.approach_acceleration = approach_acceleration;
+    const double dt = 0.001, delay = 0.2, accel = 1.0;
+    std::deque<double> in_flight(static_cast<size_t>(delay / dt), 0.0);
+    double x = 0.0, v = 0.0, worst = 0.0;
+    for (int i = 0; i < 6000; ++i)
+    {
+      in_flight.push_back(
+        follow_twist(at(x, 0, 0), at(0.5, 0, 0), Eigen::Vector3d::Zero(), gains)(0));
+      const double command = in_flight.front();
+      in_flight.pop_front();
+      v += std::clamp(command - v, -accel * dt, accel * dt);
+      x += v * dt;
+      worst = std::max(worst, x - 0.5);
+    }
+    return worst;
+  };
+  const double plain = overshoot(0.0);
+  const double brake_aware = overshoot(1.0);
+  EXPECT_GT(plain, 0.015);
+  EXPECT_LT(brake_aware, 0.5 * plain);
 }
 
 TEST(Workspace, ContainsItsInsideAndItsWall)

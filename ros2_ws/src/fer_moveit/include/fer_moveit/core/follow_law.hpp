@@ -17,7 +17,21 @@ struct FollowGains
   double max_speed{0.25};          ///< m/s, cap of the TCP speed
   double rotation_gain{2.0};       ///< 1/s, orientation error -> TCP angular velocity
   double max_rotation_speed{0.5};  ///< rad/s, cap of the TCP angular speed
+  /// m/s², 0 = off. Brake-aware correction: the speed towards the goal (on top of the goal's
+  /// own velocity) is at most what can be braked to zero at this deceleration before arriving,
+  /// sqrt(2 a d). Near the goal it is gain * d as without it (see approach_speed()).
+  double approach_acceleration{0.0};
 };
+
+/// \brief Speed towards the goal for a distance \p distance (m) to it.
+///
+/// approach_acceleration 0: gain * d. Otherwise gain * d up to d0 = a / gain², above that
+/// sqrt(2 a (d - d0 / 2)): continuous and with a continuous slope at d0, and never faster than
+/// a TCP can brake from at deceleration a before it reaches the goal. A plain proportional law
+/// with an acceleration-limited arm commands speeds the arm cannot brake from in time; it
+/// overshoots and swings around a moving goal (speed-cap tests, 22 Nov). This is the
+/// "square-root controller" of acceleration-limited position loops.
+double approach_speed(double distance, const FollowGains & gains);
 
 /// \brief Axis-aligned box (base frame) the follow goal is kept in.
 struct Workspace
@@ -34,7 +48,8 @@ struct Workspace
 
 /// \brief TCP velocity (base frame) that brings \p tcp to \p goal while the goal moves.
 ///
-/// linear  = goal_velocity + gain * (goal - tcp), capped at max_speed;
+/// linear  = goal_velocity + approach_speed(|goal - tcp|) * direction to the goal, capped at
+///           max_speed (approach_speed = gain * |goal - tcp| unless approach_acceleration > 0);
 /// angular = rotation_gain * (rotation from tcp to goal as axis * angle), capped.
 /// The feedforward goal_velocity keeps the TCP up with a moving goal instead of trailing it.
 /// \return linear (m/s) then angular (rad/s).

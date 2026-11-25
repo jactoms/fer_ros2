@@ -15,6 +15,11 @@ fer_moveit_motion_server:
     follow_max_speed: 0.25              # m/s at speed_scaling 1
     follow_rotation_gain: 2.0           # 1/s
     follow_max_rotation_speed: 0.5      # rad/s at speed_scaling 1
+    # Brake-aware approach: the correction towards the goal is limited to what the TCP can brake
+    # from at this deceleration before it arrives (sqrt(2 a d) far away, gain * d near the goal).
+    # 0 = off (plain proportional). 22 Nov, conservative, no caps, hand 41 cm away: 0.5 m/s²
+    # removed the 60 mm overshoot (wp2_runs/2026-11-22_sim_damping).
+    follow_approach_acceleration: 0.0   # m/s²
     follow_velocity_time_constant: 0.05 # s, low-pass of the target velocity estimate
     # Target velocity fed forward in full while the newest target sample is at most
     # follow_velocity_hold old, then faded to 0 over follow_velocity_fade (a tracker that stopped

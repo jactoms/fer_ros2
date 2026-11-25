@@ -528,7 +528,8 @@ MotionServer::MotionServer(
   follow_gains_{
     node->declare_parameter("follow_gain", 2.0), node->declare_parameter("follow_max_speed", 0.25),
     node->declare_parameter("follow_rotation_gain", 2.0),
-    node->declare_parameter("follow_max_rotation_speed", 0.5)},
+    node->declare_parameter("follow_max_rotation_speed", 0.5),
+    node->declare_parameter("follow_approach_acceleration", 0.0)},
   follow_velocity_time_constant_(node->declare_parameter("follow_velocity_time_constant", 0.05)),
   follow_velocity_fade_{
     node->declare_parameter("follow_velocity_hold", 0.05),
@@ -549,6 +550,15 @@ MotionServer::MotionServer(
   // Fail at startup, not on the first Follow goal.
   follow_velocity_fade_.validate();
   follow_stall_.validate();
+  if (follow_gains_.approach_acceleration < 0.0)
+  {
+    throw std::invalid_argument("follow_approach_acceleration must be >= 0 (0 = off)");
+  }
+  RCLCPP_INFO(
+    node->get_logger(),
+    "follow: gain %.2f 1/s, max speed %.2f m/s, approach acceleration %.2f m/s²%s",
+    follow_gains_.gain, follow_gains_.max_speed, follow_gains_.approach_acceleration,
+    follow_gains_.approach_acceleration > 0.0 ? "" : " (off: proportional)");
 
   tf_buffer_ = std::make_shared<tf2_ros::Buffer>(node->get_clock());
   tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_, node);

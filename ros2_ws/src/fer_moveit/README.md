@@ -203,7 +203,10 @@ MuJoCo.
    goal that was inside ("goal outside the workspace, holding") and follows again once it is
    back inside.
 3. TCP velocity v = v_target + `follow_gain` × (goal − TCP), capped at `follow_max_speed` ×
-   `speed_scaling` (`core/follow_law`). The target velocity v_target (finite difference,
+   `speed_scaling` (`core/follow_law`). With `follow_approach_acceleration` a > 0 the correction
+   is brake-aware: gain × d near the goal, √(2a(d − d0/2)) beyond d0 = a / gain², so the TCP
+   never approaches faster than it can brake from before the goal (no overshoot with
+   acceleration-limited profiles). The target velocity v_target (finite difference,
    low-pass `follow_velocity_time_constant`) is fed forward only while the target is fresh:
    in full for `follow_velocity_hold`, then faded to 0 over `follow_velocity_fade`. A tracker
    that stops sending does not carry the TCP on.
@@ -298,6 +301,7 @@ Follow (`/motion/follow`):
 |---|---|---|
 | `follow_gain`, `follow_max_speed` | 2.0 1/s, 0.25 m/s | TCP velocity = feedforward + gain × error, capped (× `speed_scaling`) |
 | `follow_rotation_gain`, `follow_max_rotation_speed` | 2.0 1/s, 0.5 rad/s | the same for the orientation (holds the start orientation) |
+| `follow_approach_acceleration` | 0.0 m/s² | brake-aware approach: correction ≤ √(2a·d); 0 = off (plain proportional), < 0 refused at startup |
 | `follow_velocity_time_constant` | 0.05 s | low-pass of the target velocity estimate |
 | `follow_velocity_hold`, `follow_velocity_fade` | 0.05 s, 0.05 s | feedforward in full while the newest target sample is this old, then faded to 0 |
 | `follow_feedback_period` | 0.1 s | feedback rate |

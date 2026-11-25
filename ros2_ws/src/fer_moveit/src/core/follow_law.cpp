@@ -1,5 +1,6 @@
 #include "fer_moveit/core/follow_law.hpp"
 
+#include <cmath>
 #include <stdexcept>
 
 namespace fer_moveit
@@ -36,12 +37,27 @@ bool Workspace::contains(const Eigen::Vector3d & point) const
   return (point.array() >= min.array()).all() && (point.array() <= max.array()).all();
 }
 
+double approach_speed(double distance, const FollowGains & gains)
+{
+  const double a = gains.approach_acceleration;
+  if (a <= 0.0 || gains.gain <= 0.0)
+  {
+    return gains.gain * distance;
+  }
+  const double d0 = a / (gains.gain * gains.gain);
+  return distance <= d0 ? gains.gain * distance : std::sqrt(2.0 * a * (distance - 0.5 * d0));
+}
+
 Eigen::Matrix<double, 6, 1> follow_twist(
   const Eigen::Isometry3d & tcp, const Eigen::Isometry3d & goal,
   const Eigen::Vector3d & goal_velocity, const FollowGains & gains)
 {
-  const Eigen::Vector3d linear =
-    goal_velocity + gains.gain * (goal.translation() - tcp.translation());
+  const Eigen::Vector3d offset = goal.translation() - tcp.translation();
+  const double distance = offset.norm();
+  const Eigen::Vector3d correction =
+    distance > 0.0 ? Eigen::Vector3d(offset * (approach_speed(distance, gains) / distance))
+                   : Eigen::Vector3d::Zero();
+  const Eigen::Vector3d linear = goal_velocity + correction;
 
   // Rotation that turns the TCP orientation into the goal orientation, in the base frame.
   const Eigen::AngleAxisd error(goal.rotation() * tcp.rotation().transpose());
