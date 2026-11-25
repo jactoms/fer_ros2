@@ -247,6 +247,7 @@ pose). Before each handover the arm should start from the same pose anyway.
 |---|---|---|---|---|
 | `conservative` (default) | `joint_limits.yaml` | `joint_limits.yaml` (datasheet / 4) | 10 × acceleration | the real FER, all experiments |
 | `max_sim` | datasheet | datasheet | datasheet | MuJoCo only, fastest response |
+| `max_sim90` | 90 % of the datasheet | datasheet | datasheet | MuJoCo only; the 10 % margin covers the controller's velocity overshoot |
 | `off` | – | – | – | comparison only |
 
 MuJoCo, 10 cm target jumps (20 per run, 22 Nov): `conservative` t90 0.8 s, torque rate per

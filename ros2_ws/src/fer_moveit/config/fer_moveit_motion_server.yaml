@@ -56,6 +56,12 @@ fer_moveit_motion_server:
         max_velocity: [2.175, 2.175, 2.175, 2.175, 2.61, 2.61, 2.61]
         max_acceleration: [15.0, 7.5, 10.0, 12.5, 15.0, 20.0, 20.0]
         max_jerk: [7500.0, 3750.0, 5000.0, 6250.0, 7500.0, 10000.0, 10000.0]
+      max_sim90:                        # the FER datasheet, 90 % of the velocity limits
+        # Margin for the JTC's velocity overshoot: with realistic sim damping the measured joint
+        # velocity reached 1.11x the datasheet limit with max_sim, at most 1.05x with this (22 Nov).
+        max_velocity: [1.9575, 1.9575, 1.9575, 1.9575, 2.349, 2.349, 2.349]
+        max_acceleration: [15.0, 7.5, 10.0, 12.5, 15.0, 20.0, 20.0]
+        max_jerk: [7500.0, 3750.0, 5000.0, 6250.0, 7500.0, 10000.0, 10000.0]
 
     # /motion/follow: posture term. Servo leaves the elbow's swivel (the 7th, spare degree of
     # freedom) free, and over many cycles of a periodic hand it drifts into a singular posture
