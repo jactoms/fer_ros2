@@ -150,6 +150,28 @@ ServoStreamer::ServoStreamer(const rclcpp::Node::SharedPtr & node)
     throw std::runtime_error("follow_shaping." + profile + ": " + e.what());
   }
   RCLCPP_INFO(node_->get_logger(), "follow: joint shaping with profile '%s'", profile.c_str());
+
+  // Joint-limit guard: the group's position bounds minus Servo's margin, braking at half the
+  // profile's acceleration (headroom for the controller's overshoot) with the profile's jerk.
+  std::vector<double> min_position, max_position;
+  for (const auto * bounds : group_->getActiveJointModelsBounds())
+  {
+    min_position.push_back((*bounds)[0].min_position_);
+    max_position.push_back((*bounds)[0].max_position_);
+  }
+  try
+  {
+    guard_ = std::make_unique<JointLimitGuard>(JointLimitGuard::from_limits(
+      min_position, max_position, params.joint_limit_margins, read_limits(node_, profile),
+      params.publish_period));
+  }
+  catch (const std::invalid_argument & e)
+  {
+    throw std::runtime_error(std::string("follow: ") + e.what());
+  }
+  RCLCPP_INFO(
+    node_->get_logger(), "follow: joint-limit guard on (margin %.2f rad from each position limit)",
+    params.joint_limit_margins.empty() ? 0.0 : params.joint_limit_margins[0]);
 }
 
 double ServoStreamer::period() const { return servo_->getParams().publish_period; }
@@ -206,6 +228,14 @@ StreamStatus ServoStreamer::step(const Twist & twist)
 
   auto next =
     servo_->getNextJointState(robot_state_, moveit_servo::TwistCommand{BASE_FRAME, twist});
+  // From a state outside the joint bounds Servo returns NaN for every joint while reporting no
+  // warning (22 Nov). Never send that; say what it most likely means.
+  if (!next.positions.allFinite())
+  {
+    return {
+      StreamStatus::Code::INVALID,
+      "MoveIt Servo returned no valid joint state (is a joint at or past its limit?)"};
+  }
   const auto code = classify(servo_->getStatus());
   if (code != StreamStatus::Code::INVALID)
   {
@@ -265,8 +295,25 @@ void ServoStreamer::shape(KinematicState & state)
   {
     return;
   }
-  const Eigen::VectorXd target = (state.positions - last_.positions) / period();
-  const auto & shaped = shaper_->step(target);
+  Eigen::VectorXd target = (state.positions - last_.positions) / period();
+  bool synchronized = true;
+  if (guard_)
+  {
+    const auto & now = shaper_->state();
+    const auto scaling = guard_->scale(last_.positions, now.velocity, now.acceleration, target);
+    if (scaling.factor < 1.0)
+    {
+      target *= scaling.factor;
+      // A stop for a joint limit: every joint brakes as fast as it can, not at a common pace.
+      synchronized = scaling.factor > 0.0;
+      const auto & names = group_->getActiveJointModelNames();
+      RCLCPP_INFO_THROTTLE(
+        node_->get_logger(), *node_->get_clock(), 1000,
+        "follow: joint-limit guard slows the joint command to %.0f %% (%s near its limit)",
+        100.0 * scaling.factor, names[static_cast<std::size_t>(scaling.joint)].c_str());
+    }
+  }
+  const auto & shaped = shaper_->step(target, synchronized);
   state.positions = shaped.position;
   state.velocities = shaped.velocity;
   state.accelerations = shaped.acceleration;

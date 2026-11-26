@@ -220,7 +220,15 @@ MuJoCo.
 6. **Joint shaping** (`follow_shaping_profile`): Ruckig, velocity mode, all joints
    time-synchronised; the 10 ms command never exceeds `follow_shaping.<profile>` (velocity,
    acceleration, jerk per joint). `off` sends Servo's step unshaped (steps in acceleration,
-   torque-rate spikes).
+   torque-rate spikes). **Joint-limit guard** (with shaping, `core/joint_limit_guard`): Ruckig
+   has no position limits, so before it the target velocity is scaled down (as a whole, the
+   direction kept) wherever a joint could not brake before its position limit minus
+   `moveit_servo.joint_limit_margins`: its stopping distance (one period late, its current
+   acceleration turned round at the profile's jerk, braking at half the profile's acceleration,
+   then the jerk ramp out) must fit the room. Past that bound no motion further out; a joint
+   already moving towards its bound with a longer stopping distance brakes at once. Far from the limits it does nothing. Logged while it acts
+   ("joint-limit guard slows the joint command to … %"). Without it a fast hand could fold a
+   joint past its limit, where Servo returns no valid state and MoveIt cannot plan home.
 7. Publish the trajectory (stamped on a fixed 10 ms grid); log each Servo status change
    ("follow: ...").
 
@@ -329,7 +337,8 @@ colcon test-result --verbose
 ```
 
 `test_checks` covers the core; `test_follow_law` the follow law, the watchdogs and the
-posture term; `test_joint_shaper` the Ruckig shaping (limits never exceeded, synchronised
+posture term; `test_joint_limit_guard` the guard (scaling, braking, never past a bound with the
+real shaper over 10 000 random cycles); `test_joint_shaper` the Ruckig shaping (limits never exceeded, synchronised
 joints, braking); `test_contract` runs the server against fake `move_group`, world model and
 arm; `test_contract_follow` runs Follow against a fake streamer and TF (outcomes, workspace,
 watchdogs, feedforward, replacement); `move_group_test.launch.py` starts the real
@@ -350,6 +359,8 @@ domain on localhost.
   slow straight line can end `NO_PATH`.
 - Follow tracks the position only; the orientation stays as at goal start.
 - Follow's workspace box is fixed by parameters, not derived from the robot's reach.
+- The joint-limit guard acts only with shaping; with `follow_shaping_profile: off` Servo's own
+  joint-bound halt is the only position limit.
 - In MuJoCo the measured joint state reaches the controller in bursts, which shows up as
   torque-rate peaks that the real robot would not have; judge torque rates on the FER.
 

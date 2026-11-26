@@ -49,6 +49,7 @@ set(dependencies
 add_library(motion_server STATIC
   src/core/checks.cpp
   src/core/follow_law.cpp
+  src/core/joint_limit_guard.cpp
   src/core/joint_shaper.cpp
   src/adapters/world_model_client.cpp
   src/adapters/move_group_client.cpp
@@ -106,6 +107,9 @@ if(BUILD_TESTING)
 
   ament_add_ros_isolated_gtest(test_joint_shaper test/test_joint_shaper.cpp)
   target_link_libraries(test_joint_shaper motion_server)
+
+  ament_add_ros_isolated_gtest(test_joint_limit_guard test/test_joint_limit_guard.cpp)
+  target_link_libraries(test_joint_limit_guard motion_server)
 
   ament_add_ros_isolated_gtest(test_contract test/test_contract.cpp TIMEOUT 300)
   target_link_libraries(test_contract motion_server)

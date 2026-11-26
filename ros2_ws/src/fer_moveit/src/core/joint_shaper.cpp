@@ -96,7 +96,8 @@ void JointShaper::reset(const Eigen::VectorXd & position, const Eigen::VectorXd 
   state_.acceleration = Eigen::VectorXd::Zero(joints_);
 }
 
-const JointShaper::State & JointShaper::step(const Eigen::VectorXd & target_velocity)
+const JointShaper::State & JointShaper::step(
+  const Eigen::VectorXd & target_velocity, bool synchronized)
 {
   check_vector(target_velocity, joints_, "target velocity");
   // Scale the whole vector into the velocity limits: the joints keep their ratio, so the TCP
@@ -114,6 +115,7 @@ const JointShaper::State & JointShaper::step(const Eigen::VectorXd & target_velo
   in.current_acceleration = to_std(state_.acceleration);
   in.target_velocity = to_std(target);
   in.target_acceleration.assign(joints_, 0.0);
+  in.synchronization = synchronized ? ruckig::Synchronization::Time : ruckig::Synchronization::None;
 
   const auto result = impl_->otg.update(in, impl_->output);
   if (result != ruckig::Result::Working && result != ruckig::Result::Finished)

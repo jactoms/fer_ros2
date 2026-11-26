@@ -7,6 +7,7 @@
 #include <moveit_servo/servo.hpp>
 
 #include "fer_moveit/adapters/cartesian_streamer.hpp"
+#include "fer_moveit/core/joint_limit_guard.hpp"
 #include "fer_moveit/core/joint_shaper.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "trajectory_msgs/msg/joint_trajectory.hpp"
@@ -23,7 +24,11 @@ namespace fer_moveit
 /// what is really commanded. Profile `off`: Servo's state is sent unshaped. With
 /// `follow_posture_gain` > 0, a null-space term (core/follow_law posture_velocity) is added to
 /// Servo's state before shaping: it turns the elbow back towards `follow_posture_rest` without
-/// moving the TCP, so long periodic Follow runs do not drift into a singular posture.
+/// moving the TCP, so long periodic Follow runs do not drift into a singular posture. With
+/// shaping, a joint-limit guard (core/joint_limit_guard) scales the target velocity down before
+/// Ruckig so that no joint brakes past its position limit minus Servo's `joint_limit_margins`
+/// (Ruckig 0.9 has no position limits). A state from Servo with non-finite values ends the
+/// stream as INVALID with a clear message.
 ///
 /// Reads the `moveit_servo.*` parameters of the node, `follow_shaping_profile` and
 /// `follow_shaping.<profile>.max_velocity|max_acceleration|max_jerk` (one value per joint of the
@@ -46,7 +51,8 @@ private:
   /// Add the posture term (follow_posture_*) to \p state: one period of null-space motion
   /// towards follow_posture_rest, which leaves the TCP where Servo put it.
   void add_posture(moveit_servo::KinematicState & state);
-  /// Replace \p state's motion by one shaper period towards its velocity relative to last_.
+  /// Replace \p state's motion by one shaper period towards its velocity relative to last_,
+  /// scaled down by the joint-limit guard where a joint could not brake before its bound.
   void shape(moveit_servo::KinematicState & state);
 
   rclcpp::Node::SharedPtr node_;
@@ -60,6 +66,7 @@ private:
   moveit_servo::KinematicState last_;                // last commanded joint state
   std::deque<moveit_servo::KinematicState> window_;  // the states the next message carries
   std::unique_ptr<JointShaper> shaper_;              // null for profile "off"
+  std::unique_ptr<JointLimitGuard> guard_;           // with shaper_ only
   rclcpp::Time stamp_;                               // time of the last command (period grid)
   double posture_gain_{0.0};                         // 1/s, 0 = no posture term
   double posture_max_speed_{0.2};                    // rad/s

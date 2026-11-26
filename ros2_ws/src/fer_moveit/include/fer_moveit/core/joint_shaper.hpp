@@ -51,9 +51,12 @@ public:
   /// \brief One period towards \p target_velocity.
   ///
   /// A target above a joint's velocity limit is scaled down as a whole vector (the direction is
-  /// kept). \throw std::invalid_argument for a wrong size or non-finite values;
-  /// std::runtime_error if Ruckig finds no trajectory (the state is then unchanged).
-  const State & step(const Eigen::VectorXd & target_velocity);
+  /// kept). With \p synchronized (the default) all joints reach the target together; false lets
+  /// each joint change as fast as its own limits allow (an emergency stop near a joint limit must
+  /// not be slowed down to the pace of another joint). \throw std::invalid_argument for a wrong
+  /// size or non-finite values; std::runtime_error if Ruckig finds no trajectory (the state is
+  /// then unchanged).
+  const State & step(const Eigen::VectorXd & target_velocity, bool synchronized = true);
 
   /// \brief True if every joint is below \p velocity (rad/s) and \p acceleration (rad/s^2).
   bool at_rest(double velocity = 1e-3, double acceleration = 1e-2) const;

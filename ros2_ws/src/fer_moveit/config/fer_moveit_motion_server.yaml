@@ -93,4 +93,4 @@ fer_moveit_motion_server:
       collision_check_rate: 10.0        # Hz
       lower_singularity_threshold: 17.0
       hard_stop_singularity_threshold: 30.0
-      joint_limit_margins: [0.12]       # rad
+      joint_limit_margins: [0.12]       # rad; also the bound of Follow's joint-limit guard (limit - margin)
