@@ -10,16 +10,20 @@ fer_moveit_motion_server:
     world_model_timeout: 2.0            # s
     move_group_timeout: 7.0             # s, at least planning_time
     startup_timeout: 10.0               # s
-    # /motion/follow: v = v_target + gain * (target - tcp), capped; caps scale with speed_scaling.
+    # /motion/follow: v = v_target + gain * (target - tcp). No fixed TCP speed cap (29 Nov): the
+    # joint limits of the shaping profile (Ruckig), the joint-limit guard and the brake-aware
+    # approach limit the motion. The caps stay available; 0 = no cap. A Follow goal's
+    # speed_scaling is the fraction of the profile's joint velocity limits, not of these caps.
     follow_gain: 2.0                    # 1/s
-    follow_max_speed: 0.25              # m/s at speed_scaling 1
+    follow_max_speed: 0.0               # m/s, 0 = no cap (was 0.25 until 29 Nov)
     follow_rotation_gain: 2.0           # 1/s
-    follow_max_rotation_speed: 0.5      # rad/s at speed_scaling 1
+    follow_max_rotation_speed: 0.0      # rad/s, 0 = no cap (was 0.5 until 29 Nov)
     # Brake-aware approach: the correction towards the goal is limited to what the TCP can brake
     # from at this deceleration before it arrives (sqrt(2 a d) far away, gain * d near the goal).
-    # 0 = off (plain proportional). 22 Nov, conservative, no caps, hand 41 cm away: 0.5 m/s²
-    # removed the 60 mm overshoot (wp2_runs/2026-11-22_sim_damping).
-    follow_approach_acceleration: 0.0   # m/s²
+    # < 0: follow_shaping.<profile>.approach_acceleration of the active profile; 0 = off (plain
+    # proportional); > 0: this value for every profile. 22 Nov, conservative, no caps, hand 41 cm
+    # away: 0.5 m/s² removed the 60 mm overshoot (wp2_runs/2026-11-22_sim_damping).
+    follow_approach_acceleration: -1.0  # m/s², -1 = from the profile
     follow_velocity_time_constant: 0.05 # s, low-pass of the target velocity estimate
     # Target velocity fed forward in full while the newest target sample is at most
     # follow_velocity_hold old, then faded to 0 over follow_velocity_fade (a tracker that stopped
@@ -46,22 +50,33 @@ fer_moveit_motion_server:
     # Every 10 ms command stays within these limits; one value per joint, fer_joint1..7.
     # off: no shaping (Servo's command as is; write "off" or off). Any other name selects
     # follow_shaping.<name>.
+    # The profile per hardware (the node parameter `hardware`): follow_shaping_profile on the real
+    # robot and anything else (fails safe), follow_shaping_profile_mujoco in the simulation if not
+    # empty ('' = follow_shaping_profile there too). conservative alone cannot keep up with a fast
+    # hand without the old caps (22 Nov: early ends from 0.5 m/s); max_sim90 can.
     follow_shaping_profile: conservative
+    follow_shaping_profile_mujoco: max_sim90
+    # approach_acceleration (m/s²): the TCP deceleration the brake-aware approach assumes with the
+    # profile (see follow_approach_acceleration). 22 Nov, hand still 41 cm away, no caps:
+    # conservative 0.5 -> 0 mm past (60 without); max_sim90 1.0 -> 0 mm past, within 5 cm in 1.04 s.
     follow_shaping:
       conservative:                     # velocity and acceleration as joint_limits.yaml
         max_velocity: [2.175, 2.175, 2.175, 2.175, 2.61, 2.61, 2.61]        # rad/s
         max_acceleration: [3.75, 1.875, 2.5, 3.125, 3.75, 5.0, 5.0]         # rad/s², datasheet / 4
         max_jerk: [37.5, 18.75, 25.0, 31.25, 37.5, 50.0, 50.0]              # rad/s³, 10 x acceleration
+        approach_acceleration: 0.5
       max_sim:                          # the FER datasheet
         max_velocity: [2.175, 2.175, 2.175, 2.175, 2.61, 2.61, 2.61]
         max_acceleration: [15.0, 7.5, 10.0, 12.5, 15.0, 20.0, 20.0]
         max_jerk: [7500.0, 3750.0, 5000.0, 6250.0, 7500.0, 10000.0, 10000.0]
+        approach_acceleration: 1.0
       max_sim90:                        # the FER datasheet, 90 % of the velocity limits
         # Margin for the JTC's velocity overshoot: with realistic sim damping the measured joint
         # velocity reached 1.11x the datasheet limit with max_sim, at most 1.05x with this (22 Nov).
         max_velocity: [1.9575, 1.9575, 1.9575, 1.9575, 2.349, 2.349, 2.349]
         max_acceleration: [15.0, 7.5, 10.0, 12.5, 15.0, 20.0, 20.0]
         max_jerk: [7500.0, 3750.0, 5000.0, 6250.0, 7500.0, 10000.0, 10000.0]
+        approach_acceleration: 1.0
 
     # /motion/follow: posture term. Servo leaves the elbow's swivel (the 7th, spare degree of
     # freedom) free, and over many cycles of a periodic hand it drifts into a singular posture
@@ -78,7 +93,9 @@ fer_moveit_motion_server:
       publish_period: 0.01              # s, one control cycle
       max_expected_latency: 0.1         # s, how far ahead each joint command reaches
       command_in_type: speed_units      # twists in m/s and rad/s
-      scale: {linear: 0.25, rotational: 0.8, joint: 0.5}
+      # speed_units: linear / rotational cap the TCP speed inside Servo when > 0; 0 = no cap (29 Nov,
+      # was 0.25 m/s and 0.8 rad/s). joint is used for unitless joint commands only (not by Follow).
+      scale: {linear: 0.0, rotational: 0.0, joint: 0.5}
       incoming_command_timeout: 0.1     # s
       command_out_type: trajectory_msgs/JointTrajectory
       command_out_topic: /effort_trajectory_controller/joint_trajectory

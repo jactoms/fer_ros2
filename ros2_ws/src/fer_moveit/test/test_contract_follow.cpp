@@ -27,13 +27,14 @@ class FollowContract : public Contract
 {
 protected:
   /// \param with_streamer false: the server gets no streamer factory.
-  void start_follow(bool with_streamer = true, uint8_t start_error = 0)
+  /// \param approach      the streamer's (= its shaping profile's) approach acceleration, m/s².
+  void start_follow(bool with_streamer = true, uint8_t start_error = 0, double approach = 0.0)
   {
     if (with_streamer)
     {
-      make_streamer_ = [this, start_error]
+      make_streamer_ = [this, start_error, approach]
       {
-        auto streamer = std::make_unique<FakeStreamer>(start_error);
+        auto streamer = std::make_unique<FakeStreamer>(start_error, approach);
         streamer_ = streamer.get();
         return streamer;
       };
@@ -164,9 +165,11 @@ TEST_F(FollowContract, StreamsTowardsTheTargetUntilCancelled)
   auto result = follow_client_->async_get_result(handle);
   ASSERT_TRUE(streaming(20));
 
-  // 10 cm behind in x, gain 2/s: 0.2 m/s, capped at 0.25 m/s * speed_scaling 0.5.
+  // 10 cm behind in x, gain 2/s: 0.2 m/s; no TCP speed cap by default. speed_scaling 0.5 goes to
+  // the streamer as the fraction of the joint velocity limits.
   const auto twist = streamer_.load()->last_twist();
-  EXPECT_NEAR(twist(0), 0.125, 1e-6);
+  EXPECT_NEAR(twist(0), 0.2, 1e-6);
+  EXPECT_DOUBLE_EQ(streamer_.load()->last_velocity_scaling.load(), 0.5);
   EXPECT_NEAR(twist(1), 0.0, 1e-6);
   EXPECT_NEAR(twist(2), 0.0, 1e-6);
   EXPECT_NEAR(twist.tail<3>().norm(), 0.0, 1e-6);  // orientation held
@@ -181,6 +184,24 @@ TEST_F(FollowContract, StreamsTowardsTheTargetUntilCancelled)
   EXPECT_GE(halts(), 1);
 }
 
+TEST_F(FollowContract, ApproachAccelerationComesFromTheStreamersProfile)
+{
+  // follow_approach_acceleration is not set (default -1): the streamer's profile decides. With
+  // 0.1 m/s² and the goal 10 cm away: d0 = a / gain² = 2.5 cm, so sqrt(2 a (d - d0 / 2)) =
+  // sqrt(0.0175) = 0.132 m/s instead of the plain 2/s * 0.1 m = 0.2 m/s.
+  start_follow(true, 0, 0.1);
+  auto goal = follow_goal();
+  goal.speed_scaling = 1.0;
+  auto handle = send_follow(goal);
+  auto result = follow_client_->async_get_result(handle);
+  ASSERT_TRUE(streaming(20));
+  EXPECT_NEAR(streamer_.load()->last_twist()(0), std::sqrt(0.0175), 1e-6);
+  EXPECT_DOUBLE_EQ(streamer_.load()->last_velocity_scaling.load(), 1.0);
+  follow_client_->async_cancel_goal(handle);
+  ASSERT_TRUE(wait(result));
+  EXPECT_EQ(result.get().result->outcome.code, Outcome::CANCELLED);
+}
+
 TEST_F(FollowContract, OffsetIsInTheTargetFrameAndTheOrientationIsHeld)
 {
   goal_yaw_ = M_PI / 2.0;  // target turned 90 deg about z: its x axis is base y
@@ -192,10 +213,10 @@ TEST_F(FollowContract, OffsetIsInTheTargetFrameAndTheOrientationIsHeld)
   auto result = follow_client_->async_get_result(handle);
   ASSERT_TRUE(streaming(20));
 
-  // Goal (0.4, -0.1, 0.5), TCP (0.3, 0, 0.5): error (0.1, -0.1), gain 2 -> 0.28 m/s, capped 0.25.
+  // Goal (0.4, -0.1, 0.5), TCP (0.3, 0, 0.5): error (0.1, -0.1), gain 2 -> (0.2, -0.2) m/s.
   const auto twist = streamer_.load()->last_twist();
-  EXPECT_NEAR(twist(0), 0.25 / std::sqrt(2.0), 1e-6);
-  EXPECT_NEAR(twist(1), -0.25 / std::sqrt(2.0), 1e-6);
+  EXPECT_NEAR(twist(0), 0.2, 1e-6);
+  EXPECT_NEAR(twist(1), -0.2, 1e-6);
   EXPECT_NEAR(twist.tail<3>().norm(), 0.0, 1e-6);  // the target is turned, the TCP is not
 
   follow_client_->async_cancel_goal(handle);

@@ -189,7 +189,7 @@ MuJoCo.
 | `target_frame` | – | TF frame to follow, read again every cycle |
 | `offset` | identity | TCP position in `target_frame` (e.g. z 0.1 = 10 cm above the hand); its orientation is ignored for now |
 | `follow_orientation` | false | true → `UNSUPPORTED` (position only for now); the TCP keeps the orientation it had at goal start |
-| `speed_scaling` | 1.0 | (0, 1]; scales `follow_max_speed` and `follow_max_rotation_speed`. Below 1 the TCP can fall behind a moving hand |
+| `speed_scaling` | 1.0 | (0, 1]; fraction of the shaping profile's joint velocity limits for this goal (acceleration and jerk unchanged), as for planned moves. Below 1 the whole arm is slower and the TCP can fall behind a moving hand. Ignored (warning) with profile `off` |
 | `target_timeout` | 0.5 s | target not updated this long → `NOT_FOUND` |
 
 **Feedback:** `distance`, TCP to its goal position (m), every `follow_feedback_period`.
@@ -202,9 +202,10 @@ MuJoCo.
    `follow_workspace_min/max` (away from the arm's singular regions) → the TCP holds the last
    goal that was inside ("goal outside the workspace, holding") and follows again once it is
    back inside.
-3. TCP velocity v = v_target + `follow_gain` × (goal − TCP), capped at `follow_max_speed` ×
-   `speed_scaling` (`core/follow_law`). With `follow_approach_acceleration` a > 0 the correction
-   is brake-aware: gain × d near the goal, √(2a(d − d0/2)) beyond d0 = a / gain², so the TCP
+3. TCP velocity v = v_target + `follow_gain` × (goal − TCP) (`core/follow_law`), capped at
+   `follow_max_speed` only if that is set (> 0; default no cap: the joint limits of the shaping
+   profile limit the motion). With an approach acceleration a > 0 (`follow_approach_acceleration`,
+   by default the profile's `approach_acceleration`) the correction is brake-aware: gain × d near the goal, √(2a(d − d0/2)) beyond d0 = a / gain², so the TCP
    never approaches faster than it can brake from before the goal (no overshoot with
    acceleration-limited profiles). The target velocity v_target (finite difference,
    low-pass `follow_velocity_time_constant`) is fed forward only while the target is fresh:
@@ -253,12 +254,12 @@ pose). Before each handover the arm should start from the same pose anyway.
 
 | Profile | Velocity | Acceleration | Jerk | Use |
 |---|---|---|---|---|
-| `conservative` (default) | `joint_limits.yaml` | `joint_limits.yaml` (datasheet / 4) | 10 × acceleration | the real FER, all experiments |
+| `conservative` (`follow_shaping_profile`) | `joint_limits.yaml` | `joint_limits.yaml` (datasheet / 4) | 10 × acceleration | the real FER (default there) |
 | `max_sim` | datasheet | datasheet | datasheet | MuJoCo only, fastest response |
-| `max_sim90` | 90 % of the datasheet | datasheet | datasheet | MuJoCo only; the 10 % margin covers the controller's velocity overshoot |
+| `max_sim90` (`follow_shaping_profile_mujoco`) | 90 % of the datasheet | datasheet | datasheet | MuJoCo (default there); the 10 % margin covers the controller's velocity overshoot |
 | `off` | – | – | – | comparison only |
 
-MuJoCo, 10 cm target jumps (20 per run, 22 Nov): `conservative` t90 0.8 s, torque rate per
+MuJoCo, 10 cm target jumps (20 per run, 22 Nov, with the old 0.25 m/s caps): `conservative` t90 0.8 s, torque rate per
 jump median ~250 Nm/s (max 770), 0/20 jumps over 1000 Nm/s; `off` t90 0.73 s, median ~2300
 Nm/s, 18–19/20 over. Sine hand: median tracking error 6 mm.
 
@@ -308,21 +309,23 @@ Follow (`/motion/follow`):
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `follow_gain`, `follow_max_speed` | 2.0 1/s, 0.25 m/s | TCP velocity = feedforward + gain × error, capped (× `speed_scaling`) |
-| `follow_rotation_gain`, `follow_max_rotation_speed` | 2.0 1/s, 0.5 rad/s | the same for the orientation (holds the start orientation) |
-| `follow_approach_acceleration` | 0.0 m/s² | brake-aware approach: correction ≤ √(2a·d); 0 = off (plain proportional), < 0 refused at startup |
+| `follow_gain`, `follow_max_speed` | 2.0 1/s, 0 | TCP velocity = feedforward + gain × error; optional TCP speed cap in m/s, 0 = no cap (was 0.25 until 29 Nov) |
+| `follow_rotation_gain`, `follow_max_rotation_speed` | 2.0 1/s, 0 | the same for the orientation (holds the start orientation); cap in rad/s, 0 = no cap (was 0.5) |
+| `follow_approach_acceleration` | −1 | brake-aware approach: correction ≤ √(2a·d). < 0 = the active profile's `approach_acceleration`; 0 = off (plain proportional); > 0 = this value for every profile |
 | `follow_velocity_time_constant` | 0.05 s | low-pass of the target velocity estimate |
 | `follow_velocity_hold`, `follow_velocity_fade` | 0.05 s, 0.05 s | feedforward in full while the newest target sample is this old, then faded to 0 |
 | `follow_feedback_period` | 0.1 s | feedback rate |
 | `follow_workspace_min`, `follow_workspace_max` | [0.25, −0.30, 0.25], [0.60, 0.30, 0.50] m | box in `base` the goal is kept in |
 | `follow_halt_timeout` | 1.0 s | halt watchdog |
 | `follow_stall_window`, `follow_stall_min_speed`, `follow_stall_ratio`, `follow_stall_timeout` | 0.5 s, 0.03 m/s, 0.2, 1.5 s | stall watchdog |
-| `follow_shaping_profile` | `conservative` | profile name, or `off` |
+| `follow_shaping_profile` | `conservative` | profile name, or `off`; used on the real robot and whenever the next one does not apply |
+| `follow_shaping_profile_mujoco` | `max_sim90` | profile with `hardware:=mujoco`; '' = `follow_shaping_profile` there too |
 | `follow_shaping.<profile>.max_velocity`, `.max_acceleration`, `.max_jerk` | see the YAML | 7 values each, `fer_joint1..7` |
+| `follow_shaping.<profile>.approach_acceleration` | conservative 0.5, max_sim / max_sim90 1.0 m/s² | TCP deceleration the brake-aware approach assumes with this profile; missing = 0 (off) |
 | `follow_posture_gain` | 1.0 1/s | posture term; 0 = off |
 | `follow_posture_max_speed` | 0.2 rad/s | cap of the posture velocity (norm) |
 | `follow_posture_rest` | the ready pose | 7 values, rad |
-| `moveit_servo.*` | see the YAML | Servo, run as a library. On the FER keep `publish_joint_velocities: false` (else the JTC rejects every message) and `use_smoothing: false` (else the TCP covers only ~57 % of the commanded motion); `command_out_topic` = the effort JTC; singularity thresholds 17 / 30 |
+| `moveit_servo.*` | see the YAML | Servo, run as a library. On the FER keep `publish_joint_velocities: false` (else the JTC rejects every message) and `use_smoothing: false` (else the TCP covers only ~57 % of the commanded motion); `command_out_topic` = the effort JTC; singularity thresholds 17 / 30; `scale.linear` / `scale.rotational` 0 = Servo does not cap the TCP speed (was 0.25 m/s / 0.8 rad/s) |
 
 Fixed in the code, since they change only with the robot or the planner choice: group
 `fer_arm`, TCP `fer_hand_tcp`, hand links, arm joints, frame `base`, pipelines `ompl` and

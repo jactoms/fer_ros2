@@ -4,6 +4,7 @@
 #include <Eigen/Core>
 #include <cstddef>
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace fer_moveit
@@ -19,6 +20,12 @@ struct ShapingLimits
   /// \throw std::invalid_argument unless every list has \p joints finite values > 0.
   void validate(std::size_t joints) const;
 };
+
+/// \brief The shaping profile to use on \p hardware: \p mujoco_profile on "mujoco" if it is not
+/// empty, else \p profile. The real robot (and anything else) gets \p profile, so a forgotten or
+/// unknown setting falls back to the profile meant for the hardware.
+std::string shaping_profile_for(
+  const std::string & hardware, const std::string & profile, const std::string & mujoco_profile);
 
 /// \brief Jerk-limited shaping of a joint velocity command, one control period at a time.
 ///
@@ -48,10 +55,16 @@ public:
   /// \throw std::invalid_argument for wrong sizes or non-finite values.
   void reset(const Eigen::VectorXd & position, const Eigen::VectorXd & velocity);
 
+  /// \brief Use \p scaling (0, 1] of every joint's velocity limit from now on (1 = the full
+  /// limit). Acceleration and jerk stay: a slower arm brakes from less speed, it does not brake
+  /// more gently. \throw std::invalid_argument outside (0, 1].
+  void set_velocity_scaling(double scaling);
+  double velocity_scaling() const { return velocity_scaling_; }
+
   /// \brief One period towards \p target_velocity.
   ///
-  /// A target above a joint's velocity limit is scaled down as a whole vector (the direction is
-  /// kept). With \p synchronized (the default) all joints reach the target together; false lets
+  /// A target above a joint's (scaled) velocity limit is scaled down as a whole vector (the
+  /// direction is kept). With \p synchronized (the default) all joints reach the target together; false lets
   /// each joint change as fast as its own limits allow (an emergency stop near a joint limit must
   /// not be slowed down to the pace of another joint). \throw std::invalid_argument for a wrong
   /// size or non-finite values; std::runtime_error if Ruckig finds no trajectory (the state is
@@ -70,6 +83,7 @@ private:
   ShapingLimits limits_;
   std::size_t joints_;
   double period_;
+  double velocity_scaling_{1.0};
   State state_;
 };
 

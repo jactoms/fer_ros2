@@ -296,9 +296,13 @@ void MotionServer::follow(
   const std::function<bool()> & interrupted, const std::function<void()> & on_started,
   const std::function<void(float)> & on_distance)
 {
+  // speed_scaling is a fraction of the joints' velocity limits (the streamer's shaping), not of
+  // a TCP speed: the optional caps follow_max_speed / follow_max_rotation_speed stay as they are.
   FollowGains gains = follow_gains_;
-  gains.max_speed *= goal.speed_scaling;
-  gains.max_rotation_speed *= goal.speed_scaling;
+  if (gains.approach_acceleration < 0.0)
+  {
+    gains.approach_acceleration = streamer.approach_acceleration();  // the profile's
+  }
   const Eigen::Isometry3d offset = to_eigen(goal.offset);
 
   geometry_msgs::msg::TransformStamped target;
@@ -316,7 +320,13 @@ void MotionServer::follow(
   const Eigen::Matrix3d orientation = start.linear();
 
   VelocityEstimator target_velocity(follow_velocity_time_constant_);
-  streamer.start();
+  streamer.start(goal.speed_scaling);
+  RCLCPP_INFO(
+    node_->get_logger(),
+    "follow: '%s', speed_scaling %.2f (of the joint velocity limits), approach acceleration "
+    "%.2f m/s²%s",
+    goal.target_frame.c_str(), goal.speed_scaling, gains.approach_acceleration,
+    gains.approach_acceleration > 0.0 ? "" : " (off: proportional)");
   on_started();
   const auto period = rclcpp::Duration::from_seconds(streamer.period());
   auto next = node_->now();
@@ -324,10 +334,15 @@ void MotionServer::follow(
   auto feedback_due = next;
   auto last_status = StreamStatus::Code::OK;
   std::optional<rclcpp::Time> halted_since;  // the stream has reported HALTED since then
-  // Commanded, but the TCP does not follow. A low speed_scaling must not put every command
-  // below min_speed, which would switch the watchdog off.
+  // Commanded, but the TCP does not follow. speed_scaling slows the joints, not the command, so
+  // the TCP may cover only that fraction of what is commanded without being stalled. A cap must
+  // not put every command below min_speed, which would switch the watchdog off.
   StallLimits stall_limits = follow_stall_;
-  stall_limits.min_speed = std::min(stall_limits.min_speed, 0.5 * gains.max_speed);
+  stall_limits.min_ratio *= goal.speed_scaling;
+  if (gains.max_speed > 0.0)
+  {
+    stall_limits.min_speed = std::min(stall_limits.min_speed, 0.5 * gains.max_speed);
+  }
   StallDetector stall(stall_limits);
   Eigen::Vector3d held = start.translation();  // last goal inside the workspace
   bool holding = false;
@@ -526,10 +541,10 @@ MotionServer::MotionServer(
   rest_timeout_(node->declare_parameter("rest_timeout", 3.0)),
   startup_timeout_(node->declare_parameter("startup_timeout", 10.0)),
   follow_gains_{
-    node->declare_parameter("follow_gain", 2.0), node->declare_parameter("follow_max_speed", 0.25),
+    node->declare_parameter("follow_gain", 2.0), node->declare_parameter("follow_max_speed", 0.0),
     node->declare_parameter("follow_rotation_gain", 2.0),
-    node->declare_parameter("follow_max_rotation_speed", 0.5),
-    node->declare_parameter("follow_approach_acceleration", 0.0)},
+    node->declare_parameter("follow_max_rotation_speed", 0.0),
+    node->declare_parameter("follow_approach_acceleration", -1.0)},
   follow_velocity_time_constant_(node->declare_parameter("follow_velocity_time_constant", 0.05)),
   follow_velocity_fade_{
     node->declare_parameter("follow_velocity_hold", 0.05),
@@ -550,15 +565,21 @@ MotionServer::MotionServer(
   // Fail at startup, not on the first Follow goal.
   follow_velocity_fade_.validate();
   follow_stall_.validate();
-  if (follow_gains_.approach_acceleration < 0.0)
+  if (!(follow_gains_.max_speed >= 0.0) || !(follow_gains_.max_rotation_speed >= 0.0))
   {
-    throw std::invalid_argument("follow_approach_acceleration must be >= 0 (0 = off)");
+    throw std::invalid_argument(
+      "follow_max_speed and follow_max_rotation_speed must be >= 0 (0 = no cap)");
   }
+  const auto cap = [](double value, const char * unit)
+  { return value > 0.0 ? std::to_string(value) + " " + unit : std::string("no cap"); };
+  const double a = follow_gains_.approach_acceleration;
+  const std::string approach = a < 0.0   ? "from the shaping profile"
+                               : a > 0.0 ? std::to_string(a) + " m/s²"
+                                         : "off";
   RCLCPP_INFO(
-    node->get_logger(),
-    "follow: gain %.2f 1/s, max speed %.2f m/s, approach acceleration %.2f m/s²%s",
-    follow_gains_.gain, follow_gains_.max_speed, follow_gains_.approach_acceleration,
-    follow_gains_.approach_acceleration > 0.0 ? "" : " (off: proportional)");
+    node->get_logger(), "follow: gain %.2f 1/s, max speed %s, max rotation speed %s, approach %s",
+    follow_gains_.gain, cap(follow_gains_.max_speed, "m/s").c_str(),
+    cap(follow_gains_.max_rotation_speed, "rad/s").c_str(), approach.c_str());
 
   tf_buffer_ = std::make_shared<tf2_ros::Buffer>(node->get_clock());
   tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_, node);

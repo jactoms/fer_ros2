@@ -14,9 +14,9 @@ namespace fer_moveit
 struct FollowGains
 {
   double gain{2.0};                ///< 1/s, position error -> TCP velocity
-  double max_speed{0.25};          ///< m/s, cap of the TCP speed
+  double max_speed{0.0};           ///< m/s, cap of the TCP speed; 0 = no cap
   double rotation_gain{2.0};       ///< 1/s, orientation error -> TCP angular velocity
-  double max_rotation_speed{0.5};  ///< rad/s, cap of the TCP angular speed
+  double max_rotation_speed{0.0};  ///< rad/s, cap of the TCP angular speed; 0 = no cap
   /// m/s², 0 = off. Brake-aware correction: the speed towards the goal (on top of the goal's
   /// own velocity) is at most what can be braked to zero at this deceleration before arriving,
   /// sqrt(2 a d). Near the goal it is gain * d as without it (see approach_speed()).
@@ -49,8 +49,10 @@ struct Workspace
 /// \brief TCP velocity (base frame) that brings \p tcp to \p goal while the goal moves.
 ///
 /// linear  = goal_velocity + approach_speed(|goal - tcp|) * direction to the goal, capped at
-///           max_speed (approach_speed = gain * |goal - tcp| unless approach_acceleration > 0);
-/// angular = rotation_gain * (rotation from tcp to goal as axis * angle), capped.
+///           max_speed if > 0 (approach_speed = gain * |goal - tcp| unless
+///           approach_acceleration > 0);
+/// angular = rotation_gain * (rotation from tcp to goal as axis * angle), capped at
+///           max_rotation_speed if > 0.
 /// The feedforward goal_velocity keeps the TCP up with a moving goal instead of trailing it.
 /// \return linear (m/s) then angular (rad/s).
 Eigen::Matrix<double, 6, 1> follow_twist(

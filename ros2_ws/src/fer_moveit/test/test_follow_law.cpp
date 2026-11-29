@@ -30,17 +30,33 @@ TEST(FollowLaw, NoMotionAtAStillGoal)
 
 TEST(FollowLaw, VelocityIsGainTimesError)
 {
-  // 10 cm behind, gain 2/s: 0.2 m/s towards the goal, below the 0.25 m/s cap.
+  // 10 cm behind, gain 2/s: 0.2 m/s towards the goal.
   const auto twist = follow_twist(at(0.4, 0, 0.5), at(0.5, 0, 0.5), Eigen::Vector3d::Zero(), {});
   EXPECT_NEAR(twist(0), 0.2, 1e-12);
   EXPECT_NEAR(twist(1), 0.0, 1e-12);
   EXPECT_NEAR(twist(2), 0.0, 1e-12);
 }
 
+TEST(FollowLaw, NoSpeedCapByDefault)
+{
+  // 30 cm in x and 40 cm in y, gain 2/s: 1 m/s, not capped (the joint limits act downstream).
+  const FollowGains gains;
+  EXPECT_EQ(gains.max_speed, 0.0);
+  EXPECT_EQ(gains.max_rotation_speed, 0.0);
+  const auto twist = follow_twist(at(0, 0, 0), at(0.3, 0.4, 0), Eigen::Vector3d::Zero(), gains);
+  EXPECT_NEAR(twist.head<3>().norm(), 1.0, 1e-12);
+  Eigen::Isometry3d turned = at(0, 0, 0);
+  turned.rotate(Eigen::AngleAxisd(1.0, Eigen::Vector3d::UnitX()));
+  EXPECT_NEAR(
+    follow_twist(at(0, 0, 0), turned, Eigen::Vector3d::Zero(), gains).tail<3>().norm(), 2.0, 1e-12);
+}
+
 TEST(FollowLaw, SpeedIsCappedKeepingTheDirection)
 {
   // 30 cm in x and 40 cm in y: 1 m/s uncapped, 0.25 m/s capped, direction (0.6, 0.8).
-  const auto twist = follow_twist(at(0, 0, 0), at(0.3, 0.4, 0), Eigen::Vector3d::Zero(), {});
+  FollowGains gains;
+  gains.max_speed = 0.25;
+  const auto twist = follow_twist(at(0, 0, 0), at(0.3, 0.4, 0), Eigen::Vector3d::Zero(), gains);
   EXPECT_NEAR(twist.head<3>().norm(), 0.25, 1e-12);
   EXPECT_NEAR(twist(0), 0.15, 1e-12);
   EXPECT_NEAR(twist(1), 0.20, 1e-12);
@@ -67,7 +83,9 @@ TEST(FollowLaw, AngularSpeedIsCapped)
 {
   Eigen::Isometry3d goal = at(0, 0, 0);
   goal.rotate(Eigen::AngleAxisd(1.0, Eigen::Vector3d::UnitX()));
-  const auto twist = follow_twist(at(0, 0, 0), goal, Eigen::Vector3d::Zero(), {});
+  FollowGains gains;
+  gains.max_rotation_speed = 0.5;
+  const auto twist = follow_twist(at(0, 0, 0), goal, Eigen::Vector3d::Zero(), gains);
   EXPECT_NEAR(twist.tail<3>().norm(), 0.5, 1e-12);
   EXPECT_GT(twist(3), 0.0);
 }
@@ -405,7 +423,8 @@ namespace
 // \return how far the TCP got past the last target position (m).
 double overshoot_after_dropout(const VelocityFade & fade)
 {
-  const FollowGains gains;  // 2/s, 0.25 m/s
+  FollowGains gains;       // 2/s
+  gains.max_speed = 0.25;  // as when this case was measured (16 Nov); the hand is slower anyway
   const double dt = 0.01;
   VelocityEstimator estimator(0.05);
   double tcp = 0.0;

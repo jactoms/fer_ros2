@@ -199,4 +199,61 @@ TEST(JointShaper, RejectsInvalidInput)
   EXPECT_THROW(shaper.step(bad), std::invalid_argument);
 }
 
+TEST(JointShaper, VelocityScalingLowersEveryVelocityLimitButNotTheAcceleration)
+{
+  // speed_scaling 0.3: a target far above the limits ends at 30 % of each joint's limit, in the
+  // asked ratio, and the velocity rises as fast as with the full limits (same acceleration).
+  const auto limits = conservative();
+  JointShaper full(limits, JOINTS, PERIOD);
+  JointShaper slow(limits, JOINTS, PERIOD);
+  slow.set_velocity_scaling(0.3);
+  EXPECT_DOUBLE_EQ(slow.velocity_scaling(), 0.3);
+  const Eigen::VectorXd target = vec({10.0, 5.0, 0.0, 0.0, 0.0, 0.0, 0.0});
+  double peak_accel_full = 0.0, peak_accel_slow = 0.0;
+  for (int i = 0; i < 300; ++i)
+  {
+    full.step(target);
+    slow.step(target);
+    peak_accel_full = std::max(peak_accel_full, full.state().acceleration.cwiseAbs().maxCoeff());
+    peak_accel_slow = std::max(peak_accel_slow, slow.state().acceleration.cwiseAbs().maxCoeff());
+    for (std::size_t j = 0; j < JOINTS; ++j)
+    {
+      ASSERT_LE(std::abs(slow.state().velocity[j]), 0.3 * limits.max_velocity[j] + 1e-9);
+    }
+  }
+  const auto & v = slow.state().velocity;
+  EXPECT_NEAR(v[0], 0.3 * limits.max_velocity[0], 1e-9);
+  EXPECT_NEAR(v[1], 0.5 * 0.3 * limits.max_velocity[0], 1e-9);  // same ratio as asked
+  EXPECT_NEAR(full.state().velocity[0], limits.max_velocity[0], 1e-9);
+  // Both reach the full acceleration limit (joint 1: 3.75 rad/s²); the slow one stops sooner.
+  EXPECT_NEAR(peak_accel_slow, peak_accel_full, 0.05 * peak_accel_full);
+
+  slow.set_velocity_scaling(1.0);  // back to the full limits
+  for (int i = 0; i < 300; ++i)
+  {
+    slow.step(target);
+  }
+  EXPECT_NEAR(slow.state().velocity[0], limits.max_velocity[0], 1e-9);
+}
+
+TEST(JointShaper, VelocityScalingMustLieInZeroToOne)
+{
+  JointShaper shaper(conservative(), JOINTS, PERIOD);
+  for (const double bad : {0.0, -0.5, 1.01, std::numeric_limits<double>::quiet_NaN()})
+  {
+    EXPECT_THROW(shaper.set_velocity_scaling(bad), std::invalid_argument) << bad;
+  }
+  EXPECT_DOUBLE_EQ(shaper.velocity_scaling(), 1.0);  // unchanged by the rejected values
+  EXPECT_NO_THROW(shaper.set_velocity_scaling(1e-3));
+}
+
+TEST(ShapingProfileFor, SimulationProfileOnlyInMujocoAndOnlyIfSet)
+{
+  EXPECT_EQ(shaping_profile_for("mujoco", "conservative", "max_sim90"), "max_sim90");
+  EXPECT_EQ(shaping_profile_for("mujoco", "conservative", ""), "conservative");
+  EXPECT_EQ(shaping_profile_for("real", "conservative", "max_sim90"), "conservative");
+  EXPECT_EQ(shaping_profile_for("mock", "conservative", "max_sim90"), "conservative");
+  EXPECT_EQ(shaping_profile_for("", "conservative", "max_sim90"), "conservative");  // unknown
+}
+
 }  // namespace fer_moveit

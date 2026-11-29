@@ -41,8 +41,14 @@ public:
   virtual double period() const = 0;
 
   /// \brief Begin a stream at the arm's current joint state.
+  /// \param velocity_scaling (0, 1]: fraction of the joints' velocity limits this stream may use
+  ///        (Follow's speed_scaling; 1 = the full limits).
   /// \throws MotionError TIMEOUT if no current joint state arrives.
-  virtual void start() = 0;
+  virtual void start(double velocity_scaling) = 0;
+
+  /// \brief TCP deceleration (m/s²) the brake-aware approach of the follow law may assume with
+  /// this stage's limits; 0 = none known (plain proportional approach).
+  virtual double approach_acceleration() const = 0;
 
   /// \brief One cycle: move the TCP with \p twist and send the joint command.
   virtual StreamStatus step(const Twist & twist) = 0;

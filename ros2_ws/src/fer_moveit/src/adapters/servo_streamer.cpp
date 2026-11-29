@@ -66,6 +66,45 @@ ShapingLimits read_limits(const rclcpp::Node::SharedPtr & node, const std::strin
   return limits;
 }
 
+/// follow_shaping.<profile>.approach_acceleration: the TCP deceleration the brake-aware approach
+/// may assume with this profile; missing = 0 (none).
+double read_approach_acceleration(const rclcpp::Node::SharedPtr & node, const std::string & profile)
+{
+  const auto full = "follow_shaping." + profile + ".approach_acceleration";
+  if (!node->has_parameter(full))
+  {
+    node->declare_parameter(full, 0.0);
+  }
+  const double value = node->get_parameter(full).as_double();
+  if (!std::isfinite(value) || value < 0.0)
+  {
+    throw std::runtime_error(full + " must be >= 0 (0 = none)");
+  }
+  return value;
+}
+
+/// A profile-name parameter: a string, or YAML's unquoted `off` (the boolean false) for "off".
+std::string profile_name(
+  const rclcpp::Node::SharedPtr & node, const std::string & name, const std::string & fallback)
+{
+  if (!node->has_parameter(name))
+  {
+    rcl_interfaces::msg::ParameterDescriptor any_type;  // any type, for the boolean
+    any_type.dynamic_typing = true;
+    node->declare_parameter(name, rclcpp::ParameterValue(fallback), any_type);
+  }
+  const auto value = node->get_parameter(name);
+  if (value.get_type() == rclcpp::ParameterType::PARAMETER_STRING)
+  {
+    return value.as_string();
+  }
+  if (value.get_type() == rclcpp::ParameterType::PARAMETER_BOOL && !value.as_bool())
+  {
+    return NO_SHAPING;
+  }
+  throw std::runtime_error(name + " must be a profile name or off");
+}
+
 }  // namespace
 
 ServoStreamer::ServoStreamer(const rclcpp::Node::SharedPtr & node)
@@ -113,31 +152,25 @@ ServoStreamer::ServoStreamer(const rclcpp::Node::SharedPtr & node)
       posture_max_speed_);
   }
 
-  if (!node_->has_parameter("follow_shaping_profile"))
+  // The profile: follow_shaping_profile, or follow_shaping_profile_mujoco in the simulation (the
+  // node parameter `hardware`, declared by the motion server's main; absent: not the simulation).
+  std::string hardware;
+  if (
+    node_->has_parameter("hardware") &&
+    node_->get_parameter("hardware").get_type() == rclcpp::ParameterType::PARAMETER_STRING)
   {
-    // Any type: YAML reads an unquoted `off` as the boolean false.
-    rcl_interfaces::msg::ParameterDescriptor any_type;
-    any_type.dynamic_typing = true;
-    node_->declare_parameter(
-      "follow_shaping_profile", rclcpp::ParameterValue(std::string("conservative")), any_type);
+    hardware = node_->get_parameter("hardware").as_string();
   }
-  const auto value = node_->get_parameter("follow_shaping_profile");
-  std::string profile;
-  if (value.get_type() == rclcpp::ParameterType::PARAMETER_STRING)
-  {
-    profile = value.as_string();
-  }
-  else if (value.get_type() == rclcpp::ParameterType::PARAMETER_BOOL && !value.as_bool())
-  {
-    profile = NO_SHAPING;
-  }
-  else
-  {
-    throw std::runtime_error("follow_shaping_profile must be a profile name or off");
-  }
+  const auto base_profile = profile_name(node_, "follow_shaping_profile", "conservative");
+  const auto mujoco_profile = profile_name(node_, "follow_shaping_profile_mujoco", "");
+  const auto profile = shaping_profile_for(hardware, base_profile, mujoco_profile);
+  const auto source = profile == base_profile
+                        ? std::string("follow_shaping_profile")
+                        : "follow_shaping_profile_mujoco, hardware " + hardware;
   if (profile == NO_SHAPING)
   {
-    RCLCPP_WARN(node_->get_logger(), "follow: no joint shaping (follow_shaping_profile off)");
+    RCLCPP_WARN(
+      node_->get_logger(), "follow: no joint shaping (profile off, from %s)", source.c_str());
     return;
   }
   try
@@ -149,7 +182,11 @@ ServoStreamer::ServoStreamer(const rclcpp::Node::SharedPtr & node)
   {
     throw std::runtime_error("follow_shaping." + profile + ": " + e.what());
   }
-  RCLCPP_INFO(node_->get_logger(), "follow: joint shaping with profile '%s'", profile.c_str());
+  approach_acceleration_ = read_approach_acceleration(node_, profile);
+  RCLCPP_INFO(
+    node_->get_logger(),
+    "follow: joint shaping with profile '%s' (from %s), approach acceleration %.2f m/s²",
+    profile.c_str(), source.c_str(), approach_acceleration_);
 
   // Joint-limit guard: the group's position bounds minus Servo's margin, braking at half the
   // profile's acceleration (headroom for the controller's overshoot) with the profile's jerk.
@@ -176,8 +213,23 @@ ServoStreamer::ServoStreamer(const rclcpp::Node::SharedPtr & node)
 
 double ServoStreamer::period() const { return servo_->getParams().publish_period; }
 
-void ServoStreamer::start()
+void ServoStreamer::start(double velocity_scaling)
 {
+  if (!speed_valid(velocity_scaling))
+  {
+    throw MotionError(Outcome::INVALID_GOAL, "velocity scaling must be in (0, 1]");
+  }
+  if (shaper_)
+  {
+    shaper_->set_velocity_scaling(velocity_scaling);
+  }
+  else if (velocity_scaling < 1.0)
+  {
+    RCLCPP_WARN(
+      node_->get_logger(),
+      "follow: speed_scaling %.2f ignored: no joint shaping (profile off) to apply it",
+      velocity_scaling);
+  }
   // Catches a controller that is not loaded. A loaded but inactive JTC still subscribes and
   // ignores the commands; that shows as an arm that does not move. The publisher was created
   // just before (first Follow goal, streamer check), and DDS discovery of the controller can

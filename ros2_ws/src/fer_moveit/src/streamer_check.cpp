@@ -75,7 +75,7 @@ int run(const rclcpp::Node::SharedPtr & node)
     throw std::runtime_error("no TF base -> fer_hand_tcp: " + error);
   }
   const Eigen::Vector3d start = tcp_position(tf);
-  streamer.start();
+  streamer.start(1.0);  // the full velocity limits of the profile
 
   fer_moveit::CartesianStreamer::Twist twist = fer_moveit::CartesianStreamer::Twist::Zero();
   twist(static_cast<Eigen::Index>(i)) = std::copysign(speed, distance);

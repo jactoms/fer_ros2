@@ -58,6 +58,12 @@ void ShapingLimits::validate(std::size_t joints) const
   check_list(max_jerk, joints, "max_jerk");
 }
 
+std::string shaping_profile_for(
+  const std::string & hardware, const std::string & profile, const std::string & mujoco_profile)
+{
+  return hardware == "mujoco" && !mujoco_profile.empty() ? mujoco_profile : profile;
+}
+
 struct JointShaper::Impl
 {
   Impl(std::size_t joints, double period) : otg(joints, period), input(joints), output(joints) {}
@@ -96,16 +102,31 @@ void JointShaper::reset(const Eigen::VectorXd & position, const Eigen::VectorXd 
   state_.acceleration = Eigen::VectorXd::Zero(joints_);
 }
 
+void JointShaper::set_velocity_scaling(double scaling)
+{
+  if (!std::isfinite(scaling) || scaling <= 0.0 || scaling > 1.0)
+  {
+    throw std::invalid_argument("velocity scaling must be in (0, 1]");
+  }
+  velocity_scaling_ = scaling;
+  auto & velocity = impl_->input.max_velocity;
+  for (std::size_t i = 0; i < joints_; ++i)
+  {
+    velocity[i] = scaling * limits_.max_velocity[i];
+  }
+}
+
 const JointShaper::State & JointShaper::step(
   const Eigen::VectorXd & target_velocity, bool synchronized)
 {
   check_vector(target_velocity, joints_, "target velocity");
-  // Scale the whole vector into the velocity limits: the joints keep their ratio, so the TCP
-  // keeps its direction.
+  // Scale the whole vector into the (scaled) velocity limits: the joints keep their ratio, so the
+  // TCP keeps its direction.
+  const auto & max_velocity = impl_->input.max_velocity;
   double over = 1.0;
   for (std::size_t i = 0; i < joints_; ++i)
   {
-    over = std::max(over, std::abs(target_velocity[i]) / limits_.max_velocity[i]);
+    over = std::max(over, std::abs(target_velocity[i]) / max_velocity[i]);
   }
   const Eigen::VectorXd target = target_velocity / over;
 

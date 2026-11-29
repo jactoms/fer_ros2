@@ -9,9 +9,13 @@ namespace fer_moveit
 namespace
 {
 
-// Scale \p v down to length \p limit if it is longer.
+// Scale \p v down to length \p limit if it is longer; limit <= 0 = no cap.
 Eigen::Vector3d capped(const Eigen::Vector3d & v, double limit)
 {
+  if (limit <= 0.0)
+  {
+    return v;
+  }
   const double norm = v.norm();
   return norm > limit ? Eigen::Vector3d(v * (limit / norm)) : v;
 }

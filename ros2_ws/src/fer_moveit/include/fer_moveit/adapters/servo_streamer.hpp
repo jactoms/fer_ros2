@@ -30,10 +30,13 @@ namespace fer_moveit
 /// (Ruckig 0.9 has no position limits). A state from Servo with non-finite values ends the
 /// stream as INVALID with a clear message.
 ///
-/// Reads the `moveit_servo.*` parameters of the node, `follow_shaping_profile` and
+/// Reads the `moveit_servo.*` parameters of the node, `follow_shaping_profile` (and, with the node
+/// parameter `hardware` = mujoco, `follow_shaping_profile_mujoco` if not empty),
 /// `follow_shaping.<profile>.max_velocity|max_acceleration|max_jerk` (one value per joint of the
-/// group), `follow_posture_gain|max_speed|rest`, and needs `robot_description`, `robot_description_semantic`,
-/// `robot_description_kinematics` and `robot_description_planning` on it, as move_group does.
+/// group) and `.approach_acceleration` (m/s², optional, 0 = none), `follow_posture_gain|max_speed|rest`,
+/// and needs `robot_description`, `robot_description_semantic`, `robot_description_kinematics` and
+/// `robot_description_planning` on it, as move_group does. start()'s velocity scaling scales the
+/// profile's velocity limits for that stream; with profile `off` it is ignored (warning).
 class ServoStreamer : public CartesianStreamer
 {
 public:
@@ -41,7 +44,8 @@ public:
   explicit ServoStreamer(const rclcpp::Node::SharedPtr & node);
 
   double period() const override;
-  void start() override;
+  void start(double velocity_scaling) override;
+  double approach_acceleration() const override { return approach_acceleration_; }
   StreamStatus step(const Twist & twist) override;
   bool halt() override;
 
@@ -68,6 +72,7 @@ private:
   std::unique_ptr<JointShaper> shaper_;              // null for profile "off"
   std::unique_ptr<JointLimitGuard> guard_;           // with shaper_ only
   rclcpp::Time stamp_;                               // time of the last command (period grid)
+  double approach_acceleration_{0.0};                // m/s², of the profile; 0 = none
   double posture_gain_{0.0};                         // 1/s, 0 = no posture term
   double posture_max_speed_{0.2};                    // rad/s
   Eigen::VectorXd posture_rest_;                     // rad, the posture it pulls towards

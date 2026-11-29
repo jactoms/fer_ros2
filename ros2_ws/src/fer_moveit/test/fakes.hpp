@@ -443,18 +443,25 @@ class FakeStreamer : public CartesianStreamer
 {
 public:
   /// \param start_error 0: start() succeeds; else start() throws MotionError with this code.
-  explicit FakeStreamer(uint8_t start_error = 0) : start_error_(start_error) {}
+  /// \param approach    what approach_acceleration() reports (m/s², 0 = none).
+  explicit FakeStreamer(uint8_t start_error = 0, double approach = 0.0)
+  : start_error_(start_error), approach_(approach)
+  {
+  }
 
   double period() const override { return 0.01; }
 
-  void start() override
+  void start(double velocity_scaling) override
   {
     if (start_error_ != 0)
     {
       throw MotionError(start_error_, "fake streamer cannot start");
     }
+    last_velocity_scaling = velocity_scaling;
     ++starts;
   }
+
+  double approach_acceleration() const override { return approach_; }
 
   StreamStatus step(const Twist & twist) override
   {
@@ -482,9 +489,11 @@ public:
   std::atomic<int> steps{0};
   std::atomic<int> halts{0};
   std::atomic<StreamStatus::Code> step_code{StreamStatus::Code::OK};
+  std::atomic<double> last_velocity_scaling{0.0};  // of the last start()
 
 private:
   uint8_t start_error_;
+  double approach_;
   std::mutex mutex_;
   Twist last_twist_{Twist::Zero()};
 };
