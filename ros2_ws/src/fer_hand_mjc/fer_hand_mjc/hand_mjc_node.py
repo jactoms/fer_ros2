@@ -1,7 +1,10 @@
 """
 The simulation: a MuJoCo world with a scripted human hand, connected to ROS 2.
 
-The hand (mocap body `body_name`) moves by `motion` (motions.py).
+The hand (mocap body `body_name`) moves by `motion`: static / sine / random (motions.py, smoke
+tests), or scenario: a literature-based scenario file resolved with `seed` (fer_hand_mjc/scenario,
+scenarios/*.yaml). A scenario starts at t = 0 when /hand_mjc/start arrives (or at once with
+autostart); until then the hand rests at the scenario's rest point. Each start restarts it.
 
 Publishes, at publish_rate_hz:
   - /hand_mjc/position         geometry_msgs/PointStamped: hand position read back from MuJoCo
@@ -10,9 +13,15 @@ Publishes, at publish_rate_hz:
   - /hand_mjc/marker           visualization_msgs/Marker (10 Hz): the hand with its MuJoCo
                                shape, locked to its TF frame so RViz draws it where TF is
   - TF                         <frame_id> -> <body_name>
+  Scenario mode only, for analysis (the robot side never reads them):
+  - /hand_mjc/twist            geometry_msgs/TwistStamped: true hand velocity (analytic)
+  - /hand_mjc/event            std_msgs/String: JSON per scenario event (phase changes,
+                               perturbations, start, end) with scenario time and ROS stamp
+  - /hand_mjc/scenario         std_msgs/String (transient local): the resolved scenario, JSON
 Subscribes:
   - /hand_mjc/target           geometry_msgs/PointStamped: moves the hand there; overrides
                                `motion` from then on
+  - /hand_mjc/start            std_msgs/Empty (scenario mode): t = 0 of the scenario
 
 Physics runs in real time (wall clock, mjc_sim.py). With viewer:=true the MuJoCo passive viewer
 shows the scene; closing it leaves the simulation running.
@@ -22,9 +31,12 @@ from __future__ import annotations
 from fer_hand_mjc.mjc_sim import RealTimeSim, share_path
 from fer_hand_mjc.motions import HandMotion
 from fer_hand_mjc.node_main import run_node
-from geometry_msgs.msg import PointStamped, TransformStamped
+from fer_hand_mjc.scenario.loader import resolve
+from geometry_msgs.msg import PointStamped, TransformStamped, TwistStamped
 from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile
 from rosgraph_msgs.msg import Clock
+from std_msgs.msg import Empty, String
 from tf2_ros import TransformBroadcaster
 from visualization_msgs.msg import Marker
 
@@ -51,21 +63,34 @@ class HandMjc:
         p('random_seed', 0)
         p('random_center', node.get_parameter('start_position').value)
         p('random_keepout_radius', 0.0)
+        p('scenario_file', '')
+        p('seed', 0)
+        p('autostart', True)
 
         g = lambda name: node.get_parameter(name).value  # noqa: E731
         self._frame = g('frame_id')
         self._body_name = g('body_name')
-        self._motion = HandMotion(
-            motion=g('motion'),
-            start=g('start_position'),
-            sine_amplitude=g('sine_amplitude'),
-            sine_frequency=g('sine_frequency'),
-            random_range=g('random_range'),
-            random_speed=g('random_speed'),
-            random_seed=g('random_seed'),
-            random_center=g('random_center'),
-            random_keepout_radius=g('random_keepout_radius'),
-        )
+        self._scenario = None  # motion source in scenario mode
+        self._motion = None
+        if g('motion') == 'scenario':
+            if not g('scenario_file'):
+                raise ValueError("motion 'scenario' needs scenario_file")
+            self._resolved = resolve(g('scenario_file'), g('seed'))
+            self._scenario = self._resolved.source()
+        else:
+            self._motion = HandMotion(
+                motion=g('motion'),
+                start=g('start_position'),
+                sine_amplitude=g('sine_amplitude'),
+                sine_frequency=g('sine_frequency'),
+                random_range=g('random_range'),
+                random_speed=g('random_speed'),
+                random_seed=g('random_seed'),
+                random_center=g('random_center'),
+                random_keepout_radius=g('random_keepout_radius'),
+            )
+        self._t0 = None  # simulation time of the scenario's t = 0 (None: not started)
+        self._last_event_t = 0.0
         rate_hz = g('publish_rate_hz')
         if rate_hz <= 0.0:
             raise ValueError('publish_rate_hz must be > 0')
@@ -81,15 +106,31 @@ class HandMjc:
         self._marker_pub = node.create_publisher(Marker, '/hand_mjc/marker', 10)
         self._tf = TransformBroadcaster(node)
         node.create_subscription(PointStamped, '/hand_mjc/target', self._on_target, 10)
+        if self._scenario is not None:
+            self._twist_pub = node.create_publisher(TwistStamped, '/hand_mjc/twist', 10)
+            self._event_pub = node.create_publisher(String, '/hand_mjc/event', 50)
+            latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+            node.create_publisher(String, '/hand_mjc/scenario', latched).publish(
+                String(data=self._resolved.to_json()))
+            node.create_subscription(Empty, '/hand_mjc/start', self._on_start, 10)
 
         self._marker_every = max(1, round(rate_hz / MARKER_HZ))
         self._ticks = 0
 
         self._sim.start(g('viewer'), node.get_logger())
         node.create_timer(1.0 / rate_hz, self._tick)
+        if self._scenario is not None:
+            r = self._resolved
+            motion = (f"scenario '{r.name}' (class {r.cls}, seed {r.seed}, attempt {r.attempt}, "
+                      f'{self._scenario.end_time:.1f} s)')
+            if g('autostart'):
+                self._start(0.0)
+            else:
+                motion += ', waiting for /hand_mjc/start'
+        else:
+            motion = f"motion '{self._motion.motion}'"
         node.get_logger().info(
-            f"hand_mjc: {model_path}, body '{self._body_name}', "
-            f"motion '{self._motion.motion}', "
+            f"hand_mjc: {model_path}, body '{self._body_name}', {motion}, "
             f'{rate_hz:.0f} Hz on /hand_mjc/position')
 
     def close(self) -> None:
@@ -99,10 +140,27 @@ class HandMjc:
     def _on_target(self, msg: PointStamped) -> None:
         self._target = [msg.point.x, msg.point.y, msg.point.z]
 
+    def _on_start(self, _msg: Empty) -> None:
+        self._start(self._sim.data.time)
+
+    def _start(self, sim_time: float) -> None:
+        """Start (or restart) the scenario: its t = 0 is now."""
+        restart = self._t0 is not None
+        self._t0 = sim_time
+        self._last_event_t = -1e-9  # events at t = 0 are published too
+        self._node.get_logger().info(
+            f"hand_mjc: scenario '{self._resolved.name}' {'re' if restart else ''}started")
+
+    def _scenario_time(self) -> float:
+        """Scenario time now; -1 before the start (the hand rests)."""
+        return -1.0 if self._t0 is None else self._sim.data.time - self._t0
+
     def _set_mocap(self) -> None:
         data = self._sim.data
         if self._target is not None:
             position = self._target
+        elif self._scenario is not None:
+            position = self._scenario.position(self._scenario_time())
         else:
             position = self._motion.position(data.time, self._sim.model.opt.timestep)
         data.mocap_pos[self._mocap_id] = position
@@ -137,6 +195,9 @@ class HandMjc:
         tf.transform.rotation.w = 1.0
         self._tf.sendTransform(tf)
 
+        if self._scenario is not None:
+            self._publish_scenario(point.header)
+
         if self._ticks % self._marker_every:
             return
         kind, extent, rgba = self._sim.shape(self._body_id)
@@ -152,6 +213,25 @@ class HandMjc:
         marker.scale.x, marker.scale.y, marker.scale.z = extent
         marker.color.r, marker.color.g, marker.color.b, marker.color.a = rgba
         self._marker_pub.publish(marker)
+
+    def _publish_scenario(self, header) -> None:
+        """Publish the true velocity and the events that became due since the last tick."""
+        t = self._scenario_time()
+        twist = TwistStamped()
+        twist.header = header
+        if self._target is None and t >= 0.0:
+            v = [float(x) for x in self._scenario.sample(t).velocity]
+            twist.twist.linear.x, twist.twist.linear.y, twist.twist.linear.z = v
+        self._twist_pub.publish(twist)
+        if t < 0.0:
+            return
+        stamp = header.stamp.sec + header.stamp.nanosec * 1e-9
+        for event in self._scenario.events_between(self._last_event_t, t):
+            # scenario_time: the scenario's clock at `stamp` (the event itself is at `t`)
+            self._event_pub.publish(String(data=event.to_json(
+                scenario=self._resolved.name, seed=self._resolved.seed, stamp=stamp,
+                scenario_time=t, sim_time=self._sim.data.time)))
+        self._last_event_t = t
 
 
 def main(args: list[str] | None = None) -> None:

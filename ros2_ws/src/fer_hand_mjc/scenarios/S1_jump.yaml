@@ -1,0 +1,13 @@
+# S1: 10 cm step jump while presenting (WP2 deliverable). Not physical: stress class only.
+name: S1_jump
+class: S
+purpose: reaction time to a target step, limits (WP2 jump test, S2/S4)
+region: default
+rest: {region: rest}
+phases:
+  - wait: {onset: 0.3}
+  - reach: {to: {region: transfer}, duration: 0.9, peak_at: 0.5}
+  - present: {duration: 3.0}
+  - jump: {offset: {norm: 0.10, plane: xy}}       # 10 cm in a random horizontal direction
+  - present: {duration: 4.0}
+  - withdraw: {duration: 0.8}

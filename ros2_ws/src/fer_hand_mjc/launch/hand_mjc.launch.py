@@ -1,6 +1,8 @@
 """
 MuJoCo hand: own simulation, hand position on /hand_mjc/position and TF world -> hand.
 
+scenario:=<name> runs a literature-based hand scenario (scenarios/*.yaml) with seed:=<n>.
+
 parent_frame (default base) links the hand's world frame to the robot with a static identity
 transform parent_frame -> world, so the robot side (/motion/follow, the robot RViz) sees the
 hand. world must be the frame_id in params_file.
@@ -26,10 +28,22 @@ def launch_setup(context, *args, **kwargs) -> List[Node]:
     rviz_config = LaunchConfiguration('rviz_config').perform(context)
     parent_frame = LaunchConfiguration('parent_frame').perform(context)
     hand_speed = LaunchConfiguration('hand_speed').perform(context)
+    scenario = LaunchConfiguration('scenario').perform(context)
+    seed = LaunchConfiguration('seed').perform(context)
+    autostart = LaunchConfiguration('autostart').perform(context).lower()
 
     overrides = {'viewer': viewer}
     if motion:
         overrides['motion'] = motion
+    if scenario:  # a scenario name or file implies motion 'scenario'
+        overrides['motion'] = 'scenario'
+        overrides['scenario_file'] = scenario
+    if seed:
+        overrides['seed'] = int(seed)
+    if autostart:
+        if autostart not in ('true', 'false'):
+            raise ValueError("autostart must be 'true', 'false' or ''")
+        overrides['autostart'] = autostart == 'true'
     if hand_speed:
         # random: speed in m/s directly. sine: peak speed 2*pi*f*|amplitude| -> solve for f,
         # with the amplitude from params_file.
@@ -88,7 +102,18 @@ def generate_declared_arguments() -> List[DeclareLaunchArgument]:
             description='true: open the MuJoCo viewer; false: headless.'),
         DeclareLaunchArgument(
             'motion', default_value='',
-            description='Overrides the motion in params_file: static, sine, random.'),
+            description='Overrides the motion in params_file: static, sine, random, scenario.'),
+        DeclareLaunchArgument(
+            'scenario', default_value='',
+            description="Scenario name (e.g. N1_reach_present) or file; sets motion 'scenario'. "
+                        "'' keeps params_file."),
+        DeclareLaunchArgument(
+            'seed', default_value='',
+            description="Scenario seed (same seed, same hand motion); '' keeps params_file."),
+        DeclareLaunchArgument(
+            'autostart', default_value='',
+            description="Scenario: 'true' starts at once, 'false' waits for /hand_mjc/start; "
+                        "'' keeps params_file."),
         DeclareLaunchArgument(
             'hand_speed', default_value='',
             description="Hand speed in m/s; '' keeps params_file. random: random_speed; "

@@ -7,7 +7,8 @@ fer_hand_mjc:
     frame_id: world               # hand_mjc.launch.py links it to the robot (parent_frame)
     publish_rate_hz: 100.0
     viewer: true                  # false: headless (no window)
-    motion: sine                  # static | sine | random; /hand_mjc/target overrides it
+    motion: sine                  # static | sine | random | scenario; /hand_mjc/target
+                                  # overrides it. sine/random: smoke tests, not a baseline
     # Handover height: the gripper, 10 cm above the hand, stays in the /motion/follow
     # workspace of fer_moveit (z <= 0.50).
     start_position: [0.45, 0.0, 0.35]
@@ -22,3 +23,10 @@ fer_hand_mjc:
     random_keepout_radius: 0.3
     random_speed: 0.1                 # random: m/s
     random_seed: 0                    # random: same seed, same path
+    # scenario: a literature-based hand scenario (fer_hand_mjc/scenario, HAND_SCENARIO_DESIGN.md
+    # in the thesis notes): a name in share/fer_hand_mjc/scenarios (e.g. N1_reach_present) or a
+    # path; drawn once with seed (same seed, same motion). autostart false: the scenario's t = 0
+    # is the next /hand_mjc/start (the test driver sends it with the robot goal).
+    scenario_file: ''
+    seed: 0
+    autostart: true

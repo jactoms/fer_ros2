@@ -1,0 +1,111 @@
+"""
+The handover region: where the simulated hand may be, and the robot-side limits it must respect.
+
+All positions are in the hand's world frame, which hand_mjc.launch.py links to the robot base by an
+identity transform. A region (regions.yaml) has:
+  transfer        box of transfer points (where the hand presents)
+  rest            box of rest points (the receiver's hand near the body, before the reach)
+  follow_box      fer_moveit follow_workspace_min/max: where the gripper may follow
+  gripper_offset  the gripper above the hand (Follow goal offset)
+  keepout_radius  the hand stays this far from the robot's base axis (x-y distance)
+  z_min           lowest allowed hand height
+  max_speed       sanity limit for physical (human-like) motion, m/s
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import math
+from typing import List, Mapping, Sequence, Tuple
+
+import numpy as np
+
+
+@dataclass(frozen=True)
+class Box:
+    """Axis-aligned box."""
+
+    lo: np.ndarray
+    hi: np.ndarray
+
+    @staticmethod
+    def from_spec(spec: Mapping, name: str) -> 'Box':
+        """Box from {min: [x, y, z], max: [x, y, z]}."""
+        lo = np.asarray(spec['min'], float)
+        hi = np.asarray(spec['max'], float)
+        if lo.shape != (3,) or hi.shape != (3,) or np.any(lo > hi):
+            raise ValueError(f'{name}: needs 3-element min <= max')
+        return Box(lo, hi)
+
+    def contains(self, p: Sequence[float], tol: float = 1e-9) -> bool:
+        """Tell whether p lies in the box (with a small tolerance)."""
+        p = np.asarray(p, float)
+        return bool(np.all(p >= self.lo - tol) and np.all(p <= self.hi + tol))
+
+    def sample(self, rng: np.random.Generator) -> np.ndarray:
+        """Uniform point in the box."""
+        return rng.uniform(self.lo, self.hi)
+
+    def expanded(self, margin: float) -> 'Box':
+        """Return the box grown by margin on every side."""
+        return Box(self.lo - margin, self.hi + margin)
+
+
+@dataclass(frozen=True)
+class Region:
+    """See the module docstring."""
+
+    name: str
+    transfer: Box
+    rest: Box
+    follow_box: Box
+    gripper_offset: np.ndarray
+    keepout_radius: float
+    z_min: float
+    max_speed: float
+
+    @staticmethod
+    def from_spec(name: str, spec: Mapping) -> 'Region':
+        """Region from one entry of regions.yaml."""
+        offset = np.asarray(spec['gripper_offset'], float)
+        if offset.shape != (3,):
+            raise ValueError(f'{name}.gripper_offset needs 3 elements')
+        return Region(
+            name=name,
+            transfer=Box.from_spec(spec['transfer'], f'{name}.transfer'),
+            rest=Box.from_spec(spec['rest'], f'{name}.rest'),
+            follow_box=Box.from_spec(spec['follow_box'], f'{name}.follow_box'),
+            gripper_offset=offset,
+            keepout_radius=float(spec['keepout_radius']),
+            z_min=float(spec['z_min']),
+            max_speed=float(spec['max_speed']),
+        )
+
+    def boxes(self):
+        """Named boxes for {region: <name>} specs."""
+        return {'transfer': self.transfer.sample, 'rest': self.rest.sample}
+
+    def violations(self, source, present: Sequence[Tuple[float, float]], physical: bool,
+                   dt: float = 0.01) -> List[str]:
+        """
+        Check a motion source (anything with sample(t) and end_time) against the region.
+
+        present: time intervals in which the hand presents; there, the gripper goal (hand +
+        gripper_offset) must lie in follow_box. Always: keep-out, z_min; for physical motion
+        also max_speed. Returns one message per kind of violation (empty: all fine).
+        """
+        found = {}
+        n = max(2, int(math.ceil(source.end_time / dt)) + 2)
+        for t in np.linspace(0.0, source.end_time + dt, n):
+            s = source.sample(t)
+            p = s.position
+            if math.hypot(p[0], p[1]) <= self.keepout_radius:
+                found.setdefault('keepout', f't={t:.2f}: hand within keepout_radius of the base')
+            if p[2] < self.z_min:
+                found.setdefault('z_min', f't={t:.2f}: hand below z_min ({p[2]:.3f} m)')
+            if physical and np.linalg.norm(s.velocity) > self.max_speed:
+                found.setdefault('speed', f't={t:.2f}: hand faster than max_speed')
+            if any(a <= t <= b for a, b in present) and \
+                    not self.follow_box.contains(p + self.gripper_offset):
+                found.setdefault('follow_box',
+                                 f't={t:.2f}: gripper goal outside follow_box while presenting')
+        return list(found.values())

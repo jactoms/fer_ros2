@@ -1,0 +1,19 @@
+# Handover regions for the hand scenarios (fer_hand_mjc/scenario/region.py).
+# Frame: the hand's world frame = robot base (hand_mjc.launch.py: identity base -> world).
+# Lists must be floats.
+default:
+  # Where the receiver presents the hand: inside the Follow workspace with the gripper 10 cm
+  # above, with a margin. Engineering choice, mapped from human handover geometry: transfer
+  # point roughly midway between partners about 1 m apart (Basili 2009 [X]; Parastegari 2017
+  # [X]: transfer positions vary by about +-0.15 m). Replace by data after the dataset fit (S10).
+  transfer: {min: [0.38, -0.15, 0.28], max: [0.52, 0.15, 0.34]}
+  # Receiver's hand at rest near the body, before the reach: 0.35-0.45 m from the transfer
+  # points (Shibata 1995 [X]: 0.25 m reaches to a point 0.175 m in front of the person).
+  # Outside the Follow workspace on purpose: the robot holds until the hand comes in.
+  rest: {min: [0.78, -0.10, 0.12], max: [0.85, 0.10, 0.18]}
+  # fer_moveit follow_workspace_min/max (the gripper goal must stay inside while presenting).
+  follow_box: {min: [0.25, -0.30, 0.25], max: [0.60, 0.30, 0.50]}
+  gripper_offset: [0.0, 0.0, 0.1]   # Follow offset: gripper 10 cm above the hand
+  keepout_radius: 0.30              # hand centre never closer to the base axis (as `random`)
+  z_min: 0.05
+  max_speed: 2.0                    # m/s, sanity limit for human-like (physical) motion

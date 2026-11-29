@@ -1,0 +1,23 @@
+# N1: reach and present, hand still at the transfer point.
+# Labels per value: literature | data | swept (no data yet; see HAND_SCENARIO_DESIGN.md).
+name: N1_reach_present
+class: N
+purpose: baseline handover; task duration, Hoffman idle times, reaction time
+region: default
+rest: {region: rest}
+phases:
+  - wait: {onset: {uniform: [0.2, 0.4]}}          # B6, literature: receiver starts 0.2-0.4 s
+                                                  # after the giver (Shibata 1995 [X])
+  - reach:
+      to: {region: transfer}
+      duration: {uniform: [0.8, 1.4]}             # B1, swept until the dataset fit (S10);
+                                                  # handover reaches are slower than solo
+                                                  # reaches (Kopnarski 2023): ~0.55-1.0 m/s peak
+      peak_at: {uniform: [0.40, 0.50]}            # B2, literature: peak slightly before the
+                                                  # middle (Shibata 1995 [X]; Nagasaki 1989)
+      scatter: 0.01                               # B5, swept: end-point sd = 0.01 s * peak
+                                                  # speed (law: Harris & Wolpert 1998)
+      correct: true                               # B4, literature: corrective sub-movement
+                                                  # (Meyer et al. 1988; Lee et al. 1997)
+  - present: {duration: 8.0}                      # until the release signal (S7); fixed hold now
+  - withdraw: {duration: {uniform: [0.6, 1.0]}}   # swept
