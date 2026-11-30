@@ -1,4 +1,5 @@
-# fer_handover: hand estimator (Kalman filter) and tracker-fault injector. Lists must be floats.
+# fer_handover: hand estimator (Kalman filter), tracker-fault injector and handover target
+# (anticipation). Lists must be floats.
 hand_estimator:
   ros__parameters:
     reference_frame: base          # frame the hand pose is read and published in
@@ -34,3 +35,42 @@ hand_faults:
     outlier_size: 0.10             # m
     outlier_angle: 0.5             # rad
     seed: 0
+handover_target:
+  ros__parameters:
+    reference_frame: base
+    gripper_frame: fer_hand_tcp
+    output_frame: handover_target  # the frame Follow follows
+    pose_topic: /hand_estimator/pose
+    twist_topic: /hand_estimator/twist
+    gripper_velocity_time_constant: 0.05  # s, low-pass of the gripper velocity
+    # Offset of the goal point in the target frame: the same as the Follow goal's offset.
+    offset: [0.0, 0.0, 0.0]        # m
+    # Distance blend (decision D), d = gripper -> goal point: beyond `far` the predicted hand,
+    # below `near` the hand (held until d > far again), linear between; the weight changes at
+    # most blend_rate per s.
+    horizon: 0.14                  # s, look-ahead of the predicted hand
+    max_lead: 0.10                 # m, cap of the prediction's lead
+    near: 0.15                     # m
+    far: 0.30                      # m
+    blend_rate: 2.0                # 1/s
+    # Stop (decision B), goal point inside the box: it moves away from the base axis faster than retreat_speed,
+    # or its prediction leave_horizon ahead is outside the workspace while it moves away faster
+    # than leave_speed, for retreat_hold: the target freezes where the gripper comes to rest
+    # (gripper + its velocity x freeze_lead), the arm brakes and waits.
+    retreat_speed: 0.15            # m/s
+    retreat_hold: 0.10             # s
+    leave_horizon: 0.30            # s
+    leave_speed: 0.05              # m/s
+    workspace_min: [0.25, -0.30, 0.25]  # m, Follow's workspace box
+    workspace_max: [0.60, 0.30, 0.50]   # m
+    freeze_lead: 0.10              # s
+    # Release: stopped and the goal point more than release_margin outside the box: track the
+    # live hand again (Follow holds the arm while the goal is outside). The box must not be
+    # smaller than Follow's follow_workspace_min/max.
+    release_margin: 0.02           # m
+    # Resume: goal point inside and no more than resume_distance further from the base axis than
+    # its closest in the streak (holds still or comes back),
+    # for resume_hold: the target glides back to the live one at resume_rate (fraction per s).
+    resume_distance: 0.01          # m
+    resume_hold: 0.30              # s
+    resume_rate: 2.0               # 1/s

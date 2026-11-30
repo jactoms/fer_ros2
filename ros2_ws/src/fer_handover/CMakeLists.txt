@@ -19,10 +19,11 @@ find_package(std_msgs REQUIRED)
 find_package(tf2 REQUIRED)
 find_package(tf2_ros REQUIRED)
 
-# Core: no ROS, Eigen only (filters, fault model).
+# Core: no ROS, Eigen only (filters, fault model, target provider).
 add_library(handover_core STATIC
   src/core/kalman.cpp
   src/core/fault_model.cpp
+  src/core/target_provider.cpp
 )
 set_target_properties(handover_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(handover_core PUBLIC
@@ -39,7 +40,11 @@ add_executable(hand_faults src/hand_faults_node.cpp)
 target_link_libraries(hand_faults handover_core)
 ament_target_dependencies(hand_faults ${node_dependencies})
 
-install(TARGETS hand_estimator hand_faults DESTINATION lib/${PROJECT_NAME})
+add_executable(handover_target src/handover_target_node.cpp)
+target_link_libraries(handover_target handover_core)
+ament_target_dependencies(handover_target ${node_dependencies})
+
+install(TARGETS hand_estimator hand_faults handover_target DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY config launch DESTINATION share/${PROJECT_NAME})
 
 if(BUILD_TESTING)
@@ -55,6 +60,8 @@ if(BUILD_TESTING)
   target_link_libraries(test_kalman handover_core)
   ament_add_gtest(test_fault_model test/test_fault_model.cpp)
   target_link_libraries(test_fault_model handover_core)
+  ament_add_gtest(test_target_provider test/test_target_provider.cpp)
+  target_link_libraries(test_target_provider handover_core)
 endif()
 
 ament_export_dependencies(eigen3_cmake_module Eigen3)

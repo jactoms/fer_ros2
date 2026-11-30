@@ -1,4 +1,4 @@
-"""Hand estimator (Kalman filter) of fer_handover, optionally behind the tracker-fault injector."""
+"""Hand estimator (Kalman filter), optional fault injector and handover target."""
 from typing import List
 
 from launch import LaunchDescription
@@ -14,6 +14,7 @@ def launch_setup(context, *args, **kwargs) -> List[Node]:
     faults = LaunchConfiguration('faults').perform(context).lower() == 'true'
     horizon = LaunchConfiguration('horizon').perform(context)
     seed = LaunchConfiguration('seed').perform(context)
+    target = LaunchConfiguration('target').perform(context).lower() == 'true'
 
     estimator = {'input_frame': 'hand_noisy' if faults else 'hand'}
     if horizon:
@@ -29,6 +30,11 @@ def launch_setup(context, *args, **kwargs) -> List[Node]:
             Node(package='fer_handover', executable='hand_faults', name='hand_faults',
                  output='both', arguments=['--ros-args', '--log-level', log_level],
                  parameters=[params_file, overrides]))
+    if target:
+        nodes.append(
+            Node(package='fer_handover', executable='handover_target', name='handover_target',
+                 output='both', arguments=['--ros-args', '--log-level', log_level],
+                 parameters=[params_file]))
     return nodes
 
 
@@ -48,5 +54,8 @@ def generate_launch_description() -> LaunchDescription:
             description="Prediction horizon of hand_predicted in s; '' keeps params_file."),
         DeclareLaunchArgument(
             'seed', default_value='', description="Seed of hand_faults; '' keeps params_file."),
+        DeclareLaunchArgument(
+            'target', default_value='false',
+            description='true: also start handover_target (the frame Follow follows).'),
         OpaqueFunction(function=launch_setup),
     ])
