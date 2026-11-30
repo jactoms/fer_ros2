@@ -1,0 +1,36 @@
+# fer_handover: hand estimator (Kalman filter) and tracker-fault injector. Lists must be floats.
+hand_estimator:
+  ros__parameters:
+    reference_frame: base          # frame the hand pose is read and published in
+    input_frame: hand              # raw hand (hand_noisy with the fault injector)
+    output_frame: hand_filtered
+    predicted_frame: hand_predicted
+    horizon: 0.14                  # s, prediction for hand_predicted (lag compensation)
+    rate: 200.0                    # Hz, TF polling; each new sample is filtered once
+    position:
+      process_noise: 0.3           # m^2/s^3, white acceleration (constant-velocity model); tuned
+                                   # on the scenario library (N1-N4, P1, 1 mm noise)
+      measurement_noise: 0.001     # m, per axis (the fault injector's default noise)
+      initial_velocity: 1.0        # m/s, standard deviation at start
+      gate: 16.27                  # chi-square 3 DoF 99.9 %; 0 = no gate
+      max_rejections: 3            # rejected in a row -> restart (a real jump, not an outlier)
+    orientation:
+      process_noise: 0.3           # rad^2/s^3; tuned on N4 (0.5 deg noise)
+      measurement_noise: 0.0087    # rad, per axis (0.5 deg)
+      initial_velocity: 1.0        # rad/s
+      gate: 16.27
+      max_rejections: 3
+hand_faults:
+  ros__parameters:
+    reference_frame: base
+    input_frame: hand
+    output_frame: hand_noisy
+    rate: 200.0
+    position_noise: 0.001          # m, per axis (white)
+    orientation_noise: 0.0087      # rad, per axis (0.5 deg)
+    dropout_rate: 0.0              # 1/s
+    dropout_duration: 0.3          # s
+    outlier_rate: 0.0              # 1/s
+    outlier_size: 0.10             # m
+    outlier_angle: 0.5             # rad
+    seed: 0

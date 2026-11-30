@@ -1,0 +1,52 @@
+"""Hand estimator (Kalman filter) of fer_handover, optionally behind the tracker-fault injector."""
+from typing import List
+
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument, OpaqueFunction
+from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
+from launch_ros.actions import Node
+from launch_ros.substitutions import FindPackageShare
+
+
+def launch_setup(context, *args, **kwargs) -> List[Node]:
+    params_file = LaunchConfiguration('params_file').perform(context)
+    log_level = LaunchConfiguration('log_level').perform(context)
+    faults = LaunchConfiguration('faults').perform(context).lower() == 'true'
+    horizon = LaunchConfiguration('horizon').perform(context)
+    seed = LaunchConfiguration('seed').perform(context)
+
+    estimator = {'input_frame': 'hand_noisy' if faults else 'hand'}
+    if horizon:
+        estimator['horizon'] = float(horizon)
+    nodes = [
+        Node(package='fer_handover', executable='hand_estimator', name='hand_estimator',
+             output='both', arguments=['--ros-args', '--log-level', log_level],
+             parameters=[params_file, estimator]),
+    ]
+    if faults:
+        overrides = {'seed': int(seed)} if seed else {}
+        nodes.append(
+            Node(package='fer_handover', executable='hand_faults', name='hand_faults',
+                 output='both', arguments=['--ros-args', '--log-level', log_level],
+                 parameters=[params_file, overrides]))
+    return nodes
+
+
+def generate_launch_description() -> LaunchDescription:
+    return LaunchDescription([
+        DeclareLaunchArgument(
+            'params_file',
+            default_value=PathJoinSubstitution(
+                [FindPackageShare('fer_handover'), 'config', 'hand_estimator.yaml']),
+            description='Parameters of hand_estimator and hand_faults.'),
+        DeclareLaunchArgument('log_level', default_value='info', description='ROS log level.'),
+        DeclareLaunchArgument(
+            'faults', default_value='false',
+            description='true: start hand_faults (hand -> hand_noisy) and filter hand_noisy.'),
+        DeclareLaunchArgument(
+            'horizon', default_value='',
+            description="Prediction horizon of hand_predicted in s; '' keeps params_file."),
+        DeclareLaunchArgument(
+            'seed', default_value='', description="Seed of hand_faults; '' keeps params_file."),
+        OpaqueFunction(function=launch_setup),
+    ])
