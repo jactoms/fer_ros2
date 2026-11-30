@@ -44,7 +44,7 @@ def generate_launch_description() -> LaunchDescription:
             'params_file',
             default_value=PathJoinSubstitution(
                 [FindPackageShare('fer_handover'), 'config', 'hand_estimator.yaml']),
-            description='Parameters of hand_estimator and hand_faults.'),
+            description='Parameters of hand_estimator, hand_faults and handover_target.'),
         DeclareLaunchArgument('log_level', default_value='info', description='ROS log level.'),
         DeclareLaunchArgument(
             'faults', default_value='false',

@@ -54,6 +54,11 @@ The defaults are a handover height: with the gripper 10 cm above the hand (`/mot
 larger than that workspace (x 0.25…0.60, y ±0.30 m): while the hand is outside it, the gripper
 holds.
 
+Between this hand and Follow, `fer_handover` can add a realistic tracker (`hand_faults`: noise,
+dropouts, outliers → TF `hand_noisy`), the Kalman filter (`hand_estimator` → TF `hand_filtered`)
+and the handover target (`handover_target`: distance blend, stop on retreat → TF
+`handover_target`); see its README.
+
 All parameters are in `config/hand_mjc.yaml`.
 
 ## Hand scenarios (`motion: scenario`)

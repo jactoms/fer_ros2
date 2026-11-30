@@ -186,7 +186,7 @@ MuJoCo.
 
 | Field | Default | Meaning |
 |---|---|---|
-| `target_frame` | – | TF frame to follow, read again every cycle |
+| `target_frame` | – | TF frame to follow, read again every cycle (the hand, or `fer_handover`'s `hand_filtered` / `handover_target`) |
 | `offset` | identity | TCP position in `target_frame` (e.g. z 0.1 = 10 cm above the hand); its orientation is not used |
 | `orientation_mode` | `ORIENTATION_HOLD` (0) | `HOLD`: the TCP keeps its goal-start orientation and the target's turning is ignored, also for the offset (taken in the target's goal-start frame). `FULL` (1): the TCP turns as the target turns from its goal-start orientation, and the offset turns with it. `CONE` (2) → `UNSUPPORTED` (not yet); other values → `INVALID_GOAL` |
 | `cone_angle` | 0 | rad, for `CONE` only |
@@ -265,12 +265,18 @@ pose). Before each handover the arm should start from the same pose anyway.
 
 **Shaping profiles** in `config/fer_moveit_motion_server.yaml`:
 
-| Profile | Velocity | Acceleration | Jerk | Use |
-|---|---|---|---|---|
-| `conservative` (`follow_shaping_profile`) | `joint_limits.yaml` | `joint_limits.yaml` (datasheet / 4) | 10 × acceleration | the real FER (default there) |
-| `max_sim` | datasheet | datasheet | datasheet | MuJoCo only, fastest response |
-| `max_sim90` (`follow_shaping_profile_mujoco`) | 90 % of the datasheet | datasheet | datasheet | MuJoCo (default there); the 10 % margin covers the controller's velocity overshoot |
-| `off` | – | – | – | comparison only |
+| Profile | Velocity | Acceleration | Jerk | Approach / stop-safe deceleration | Use |
+|---|---|---|---|---|---|
+| `conservative` (`follow_shaping_profile`) | `joint_limits.yaml` | `joint_limits.yaml` (datasheet / 4) | 10 × acceleration | 0.5 m/s² / 0.5 m/s², 2 rad/s² | the real FER (default there) |
+| `max_sim` | datasheet | datasheet | datasheet | 1.0 m/s² / 1.5 m/s², 6 rad/s² | MuJoCo only, fastest response |
+| `max_sim90` (`follow_shaping_profile_mujoco`) | 90 % of the datasheet | datasheet | datasheet | 1.0 m/s² / 1.5 m/s², 6 rad/s² | MuJoCo (default there); the 10 % margin covers the controller's velocity overshoot |
+| `off` | – | – | – | none (both off) | comparison only |
+
+The decelerations are what the follow law may *assume* the TCP can brake at with that profile
+(the joint limits alone do not say it: the joint accelerations reach the TCP through the arm's
+posture, and the loop reacts ~0.12 s late). Chosen in MuJoCo so that a hand stopping after a fast
+move is overshot by ≤ 20 mm / 3°: weaker values leave overshoot (`conservative` with 1.5 / 6:
+29.5 mm / 10.5°), stronger ones only add lag.
 
 MuJoCo, 10 cm target jumps (20 per run, 22 Nov, with the old 0.25 m/s caps): `conservative` t90 0.8 s, torque rate per
 jump median ~250 Nm/s (max 770), 0/20 jumps over 1000 Nm/s; `off` t90 0.73 s, median ~2300
