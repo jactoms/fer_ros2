@@ -1,7 +1,8 @@
 # fer_hand_mjc: the hand simulation
 
-The MuJoCo simulation of the human hand for the handover: a scripted hand (a sphere) whose
-position it publishes on ROS 2 and as TF, the black-box hand pose that `/motion/follow` reads.
+The MuJoCo simulation of the human hand for the handover: a scripted hand whose position and
+orientation it publishes on ROS 2 and as TF, the black-box 6-D hand pose that `/motion/follow`
+reads.
 Its main mode is `scenario`: a literature-based simulated receiver (sum of minimum-jerk units,
 seeded scenario files, see "Hand scenarios" below); `static`, `sine` and `random` stay as smoke
 tests.
@@ -13,10 +14,12 @@ container, so every node on the DDS domain sees its topics.
 | File | Content |
 |---|---|
 | `hand_mjc_world.xml` | World: physics options, view, floor, light, origin axes (0, 0, 0; x red, y green, z blue, 0.2 m) |
-| `hand_scene.xml` | Includes the world; body `hand` (sphere, radius 0.04 m, skin colour) at (0.45, 0, 0.35) |
+| `hand_scene.xml` | Includes the world; body `hand` at (0.45, 0, 0.35): one block of 10 × 8 × 3 cm (skin colour), long side along x, so its turning is visible |
 
-The hand is a mocap body: the node places it every physics step, no forces act on it, and it
-does not collide. The positions published are read back from MuJoCo (`xpos`).
+The hand is a mocap body: the node places and turns it every physics step, no forces act on it,
+and it does not collide. The pose published is read back from MuJoCo (`xpos`, `xquat`). The
+hand frame's origin is the block's centre; at the rest orientation it is aligned with the world
+frame (x towards the receiver, the forearm axis; z up, the palm normal).
 
 ## Interfaces
 
@@ -24,12 +27,12 @@ does not collide. The positions published are read back from MuJoCo (`xpos`).
 |---|---|---|
 | `/hand_mjc/position` | `geometry_msgs/PointStamped` (pub, 100 Hz) | Hand centre, `frame_id: world` |
 | `/hand_mjc/clock` | `rosgraph_msgs/Clock` (pub, 100 Hz) | Simulation time, 0 at start. Not `/clock`, so it does not clash with the robot simulation |
-| `/hand_mjc/marker` | `visualization_msgs/Marker` (pub, 10 Hz) | The hand sphere with its MuJoCo shape and colour, locked to the `hand` TF frame so RViz draws it exactly where TF is; shown in the robot RViz (`fer_moveit/rviz/moveit_conf.rviz`) and the hand RViz |
-| TF `world → hand` | tf | The same position as a frame |
+| `/hand_mjc/marker` | `visualization_msgs/Marker` (pub, 10 Hz) | The hand with its MuJoCo shapes and colour (one marker per geom: the block), locked to the `hand` TF frame so RViz draws it exactly where TF is; shown in the robot RViz (`fer_moveit/rviz/moveit_conf.rviz`) and the hand RViz |
+| TF `world → hand` | tf | The hand pose: position and orientation |
 | TF `base → world` | tf_static | From the launch file (`parent_frame`, identity): links the hand to the robot's TF tree, so `/motion/follow` and the robot RViz see `hand`. On the real robot the tracker's calibrated camera pose takes this place |
 | `/hand_mjc/target` | `geometry_msgs/PointStamped` (sub) | Moves the hand there; overrides `motion` from then on |
 | `/hand_mjc/start` | `std_msgs/Empty` (sub, scenario mode) | t = 0 of the scenario (with `autostart: false`); every start restarts it. The WP5 driver sends it together with the robot goal |
-| `/hand_mjc/twist` | `geometry_msgs/TwistStamped` (pub, scenario mode) | True hand velocity (analytic), for analysis only (ground truth for the Kalman filter); the robot side never reads it |
+| `/hand_mjc/twist` | `geometry_msgs/TwistStamped` (pub, scenario mode) | True hand velocity and angular velocity (world frame, analytic), for analysis only (ground truth for the Kalman filter); the robot side never reads it |
 | `/hand_mjc/event` | `std_msgs/String` (pub, scenario mode) | JSON per scenario event (start, reach, target_change, present, jump, withdraw, end) with `t`, `scenario_time`, `stamp`, `sim_time` |
 | `/hand_mjc/scenario` | `std_msgs/String` (pub, transient local, scenario mode) | The resolved scenario as JSON (every drawn value and unit): recorded in every bag, rebuildable offline |
 
@@ -38,7 +41,7 @@ does not collide. The positions published are read back from MuJoCo (`xpos`).
 | Motion | Movement (defaults) | Parameters |
 |---|---|---|
 | `static` | Holds `start_position` (0.45, 0, 0.35) | |
-| `sine` | Oscillates around it: ±0.10 / ±0.25 / ±0.04 m in x / y / z at 0.08 Hz (12.5 s period, peak speed 0.14 m/s) | `sine_amplitude`, `sine_frequency` |
+| `sine` | Oscillates around it: ±0.10 / ±0.25 / ±0.04 m in x / y / z at 0.08 Hz (12.5 s period, peak speed 0.14 m/s); with `sine_rotation_amplitude` (rotation vector, rad; default none) it also turns back and forth, in phase | `sine_amplitude`, `sine_frequency`, `sine_rotation_amplitude` |
 | `scenario` | A scenario file (`scenario_file`, a name in `share/fer_hand_mjc/scenarios` or a path), drawn once with `seed`; starts at `/hand_mjc/start` or at once with `autostart` | `scenario_file`, `seed`, `autostart` |
 | `random` | Moves at 0.1 m/s to random waypoints in the box `random_center` ± `random_range`, a new one on arrival. `hand_mjc.yaml`: around the robot, x −0.45…0.55, y −0.55…0.55, z 0.31…0.39 m, but never through it: the hand centre stays more than `random_keepout_radius` (0.3 m) from the base axis, the straight paths between waypoints included | `random_center` (default `start_position`), `random_range`, `random_keepout_radius` (0: off), `random_speed`, `random_seed` (same seed, same path) |
 
@@ -66,14 +69,24 @@ smooth by construction, the same at any step rate, and the same for the same see
 | `scenarios/N2_present_drift.yaml` | N | as N1, presenting 10 s with a slow drift (1–3 cm/s) within 5 cm |
 | `scenarios/N3_speed_levels.yaml` | N | as N1 at three reach durations 1.4 / 0.9 / 0.5 s; report per level |
 | `scenarios/P1_target_change.yaml` | P (perturbed) | the target moves 5–20 cm 10–300 ms after the reach starts (double-step), added on top of the running reach |
+| `scenarios/N4_present_turn.yaml` | N | as N2 (position), and the hand turns: during the reach (forearm ±34°, wrist ±11°, vertical ±17°), slow orientation drift while presenting, a deliberate forearm turn of 29° or 46° in 0.6–1.0 s, back to the rest orientation on withdraw (all *swept*). For Follow HOLD vs FULL |
 | `scenarios/S1_jump.yaml` | S (stress, not physical) | presents, then a 10 cm step jump, presents again |
+| `scenarios/S2_turn_jump.yaml` | S | presents, then a 30° step of the orientation about the vertical, then one about the forearm axis; the orientation counterpart of S1 |
 | `scenarios/regions.yaml` | | Transfer and rest boxes, Follow workspace with the gripper 10 cm above, keep-out radius, z_min, speed limit; every draw is checked against it (redrawn otherwise) |
 
 Every value in a scenario file is a fixed number or a spec (`{uniform: [lo, hi]}`, `{choice:
 [...]}`, `{normal: [m, sd], min:, max:}`, `{region: transfer}`, `{norm: ..., plane: xy}`); each
 carries a comment with its label (literature / data / swept) and source. Phases: `wait`, `reach`,
-`change`, `present`, `jump` (class S only), `withdraw`; or `replay` of a recorded trajectory in
-the `fer_hand_replay v1` CSV format (`scenario/replay.py`), with time scaling.
+`change`, `present`, `turn`, `jump` (class S only), `withdraw`; or `replay` of a recorded
+trajectory in the `fer_hand_replay v1` CSV format (`scenario/replay.py`; with the optional
+quaternion columns the orientation is replayed too), with time scaling.
+
+**Orientation** (`scenario/rotation.py`, `timeline.py`): a unit can also turn the hand, by a
+rotation vector (axis × angle, rad, world frame) with the unit's own minimum-jerk shape: `reach`
+`turn`, the `turn` phase, `present` `turn_drift_speed`, `jump` `turn`; `withdraw` turns back to
+the rest orientation. The turns are composed in the order of their start, each about its fixed
+world axis, so every turn is exactly its angle. Scenarios without a turn draw the same values
+with the same seed as before.
 
 ```bash
 ros2 launch fer_hand_mjc hand_mjc.launch.py scenario:=N1_reach_present seed:=3
@@ -90,9 +103,10 @@ ros2 run fer_hand_mjc hand_scenario_plot P1_target_change --seed 3 --out p1.png
 |---|---|---|
 | `hand_mjc_node.py` | The node: parameters, hand, publishing | |
 | `motions.py` | `HandMotion`: static, sine, random; no ROS, no MuJoCo | this node |
-| `scenario/units.py` | `Unit`: minimum-jerk (with time warp for the peak position), bump, jump; analytic position to jerk | timeline |
-| `scenario/timeline.py` | `Timeline`: rest + units + events; `sample(t)` | loader, node |
-| `scenario/blocks.py` | Building blocks: reach (+ skew, scatter, correction), target change, drift, jump | loader |
+| `scenario/units.py` | `Unit`: minimum-jerk (with time warp for the peak position), bump, jump; analytic position to jerk; optional turn with the same shape | timeline |
+| `scenario/rotation.py` | Rotation vectors, quaternions (x, y, z, w), slerp; numpy only | timeline, replay, motions |
+| `scenario/timeline.py` | `Timeline`: rest + units + events; `sample(t)`: position to jerk, orientation, angular velocity | loader, node |
+| `scenario/blocks.py` | Building blocks: reach (+ skew, scatter, correction, turn), target change, drift (of position or orientation), turn, jump | loader |
 | `scenario/sampling.py`, `region.py` | Seeded specs; handover region and its check | loader |
 | `scenario/loader.py` | Scenario file → resolved scenario (all values drawn, region-checked) → motion source | node, tools |
 | `scenario/replay.py` | Recorded trajectories (`fer_hand_replay v1`) as a motion source | loader |

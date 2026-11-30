@@ -10,6 +10,7 @@ identity transform. A region (regions.yaml) has:
   keepout_radius  the hand stays this far from the robot's base axis (x-y distance)
   z_min           lowest allowed hand height
   max_speed       sanity limit for physical (human-like) motion, m/s
+  max_angular_speed  the same for turning, rad/s (optional, default no limit)
 """
 from __future__ import annotations
 
@@ -62,6 +63,7 @@ class Region:
     keepout_radius: float
     z_min: float
     max_speed: float
+    max_angular_speed: float = math.inf
 
     @staticmethod
     def from_spec(name: str, spec: Mapping) -> 'Region':
@@ -78,6 +80,7 @@ class Region:
             keepout_radius=float(spec['keepout_radius']),
             z_min=float(spec['z_min']),
             max_speed=float(spec['max_speed']),
+            max_angular_speed=float(spec.get('max_angular_speed', math.inf)),
         )
 
     def boxes(self):
@@ -91,7 +94,9 @@ class Region:
 
         present: time intervals in which the hand presents; there, the gripper goal (hand +
         gripper_offset) must lie in follow_box. Always: keep-out, z_min; for physical motion
-        also max_speed. Returns one message per kind of violation (empty: all fine).
+        also max_speed and max_angular_speed. Returns one message per kind of violation (empty:
+        all fine). gripper_offset is taken in the world frame, as Follow's HOLD mode does for a
+        hand that starts at the rest orientation.
         """
         found = {}
         n = max(2, int(math.ceil(source.end_time / dt)) + 2)
@@ -104,6 +109,9 @@ class Region:
                 found.setdefault('z_min', f't={t:.2f}: hand below z_min ({p[2]:.3f} m)')
             if physical and np.linalg.norm(s.velocity) > self.max_speed:
                 found.setdefault('speed', f't={t:.2f}: hand faster than max_speed')
+            if physical and np.linalg.norm(s.angular_velocity) > self.max_angular_speed:
+                found.setdefault('angular_speed',
+                                 f't={t:.2f}: hand turns faster than max_angular_speed')
             if any(a <= t <= b for a, b in present) and \
                     not self.follow_box.contains(p + self.gripper_offset):
                 found.setdefault('follow_box',

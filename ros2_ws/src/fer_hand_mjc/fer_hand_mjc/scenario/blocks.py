@@ -8,8 +8,12 @@ B3 target change        add_target_change (second unit on top of the first: Flas
 B4 correction + B5      scatter_error + add_reach(correct=True): the reach aims off by a speed-
    scatter              dependent error (Harris & Wolpert 1998), a corrective unit removes it
                         (Meyer et al. 1988), overlapping as in Lee et al. 1997
-B7 drift                add_drift: chain of small overlapping units
-S  jump                 add_jump: non-physical step (stress scenarios only)
+B7 drift                add_drift: chain of small overlapping units (turn=True: of the
+                        orientation)
+O  turn                 add_reach(rotation=...): the hand turns during the reach; add_turn: a
+                        turn while presenting (same minimum-jerk unit, rotation only)
+S  jump                 add_jump: non-physical step (stress scenarios only), of the position
+                        and/or the orientation
 """
 from __future__ import annotations
 
@@ -37,18 +41,21 @@ def scatter_error(rng: np.random.Generator, coefficient: float, distance: float,
 
 def add_reach(tl: Timeline, start: float, frm: Sequence[float], to: Sequence[float],
               duration: float, peak_at: float = 0.5, error: Optional[Sequence[float]] = None,
-              correct: bool = True, label: str = 'reach') -> Unit:
+              correct: bool = True, label: str = 'reach',
+              rotation: Sequence[float] = (0.0, 0.0, 0.0)) -> Unit:
     """
     Minimum-jerk reach frm -> to, starting at start; returns the main unit.
 
     With an error, the main unit ends at to + error; with correct, a corrective unit (-error)
-    starts CORRECTION_LEAD before the main unit ends, so the hand settles at to.
+    starts CORRECTION_LEAD before the main unit ends, so the hand settles at to. rotation: the
+    hand turns by it during the main unit (no scatter, no correction of the turn).
     """
     frm = np.asarray(frm, float)
     to = np.asarray(to, float)
     err = np.zeros(3) if error is None else np.asarray(error, float)
     warp = 0.0 if abs(peak_at - 0.5) < 1e-12 else warp_for_peak(peak_at)
-    main = tl.add(Unit(start, duration, to + err - frm, warp=warp, label=label))
+    main = tl.add(Unit(start, duration, to + err - frm, warp=warp, label=label,
+                       rotation=np.asarray(rotation, float)))
     if correct and np.any(err != 0.0):
         tl.add(Unit(start + duration - CORRECTION_LEAD, CORRECTION_DURATION, -err,
                     label='correction'))
@@ -64,7 +71,7 @@ def add_target_change(tl: Timeline, start: float, old: Sequence[float], new: Seq
 
 def add_drift(tl: Timeline, rng: np.random.Generator, start: float, duration: float,
               speed: float, origin: Sequence[float], box: Box,
-              unit_duration: Tuple[float, float] = (1.0, 2.0)) -> np.ndarray:
+              unit_duration: Tuple[float, float] = (1.0, 2.0), turn: bool = False) -> np.ndarray:
     """
     Slow drift: overlapping units in random directions from start for duration.
 
@@ -73,6 +80,9 @@ def add_drift(tl: Timeline, rng: np.random.Generator, start: float, duration: fl
     halfway through it. A step that would leave the box
     (around origin + the drift so far) is reflected, or skipped if that leaves it too. Returns
     the net drift (the hand ends at origin + it).
+
+    turn: drift of the orientation instead: speed in rad/s, origin and box are rotation vectors
+    (rad), the units only turn the hand.
     """
     if speed < 0.0 or duration < 0.0:
         raise ValueError('drift speed and duration must be >= 0')
@@ -93,12 +103,25 @@ def add_drift(tl: Timeline, rng: np.random.Generator, start: float, duration: fl
             if not box.contains(origin + net + step):
                 t += T / 2.0
                 continue
-        tl.add(Unit(t, T, step, label='drift'))
+        if turn:
+            tl.add(Unit(t, T, np.zeros(3), rotation=step, label='turn drift'))
+        else:
+            tl.add(Unit(t, T, step, label='drift'))
         net += step
         t += T / 2.0
     return net
 
 
-def add_jump(tl: Timeline, t: float, offset: Sequence[float]) -> Unit:
-    """Instant step of the hand by offset at t: not physical, stress scenarios only."""
-    return tl.add(Unit(t, 0.0, offset, physical=False, label='jump'))
+def add_turn(tl: Timeline, start: float, rotation: Sequence[float], duration: float,
+             peak_at: float = 0.5) -> Unit:
+    """Minimum-jerk turn of the hand by rotation (rad, world frame), the position kept."""
+    warp = 0.0 if abs(peak_at - 0.5) < 1e-12 else warp_for_peak(peak_at)
+    return tl.add(Unit(start, duration, np.zeros(3), warp=warp, label='turn',
+                       rotation=np.asarray(rotation, float)))
+
+
+def add_jump(tl: Timeline, t: float, offset: Sequence[float],
+             rotation: Sequence[float] = (0.0, 0.0, 0.0)) -> Unit:
+    """Instant step of the hand by offset and rotation at t: not physical, stress only."""
+    return tl.add(Unit(t, 0.0, offset, physical=False, label='jump',
+                       rotation=np.asarray(rotation, float)))

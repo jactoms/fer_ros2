@@ -1,0 +1,16 @@
+# S2: steps of the hand orientation while presenting (not physical: stress class only). The
+# orientation counterpart of S1: the TCP's reaction to a 30 deg step of the target orientation.
+name: S2_turn_jump
+class: S
+purpose: reaction to a step of the target orientation (Follow FULL), turn limits
+region: default
+rest: {region: rest}
+phases:
+  - wait: {onset: 0.3}
+  - reach: {to: {region: transfer}, duration: 0.9, peak_at: 0.5}
+  - present: {duration: 3.0}
+  - jump: {turn: [0.0, 0.0, {choice: [-0.52, 0.52]}]}   # 30 deg about the vertical
+  - present: {duration: 3.0}
+  - jump: {turn: [{choice: [-0.52, 0.52]}, 0.0, 0.0]}   # 30 deg about the forearm (x)
+  - present: {duration: 3.0}
+  - withdraw: {duration: 0.8}

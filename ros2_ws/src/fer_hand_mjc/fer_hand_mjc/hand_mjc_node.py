@@ -11,10 +11,12 @@ Publishes, at publish_rate_hz:
   - /hand_mjc/clock            rosgraph_msgs/Clock: simulation time (0 at start); not /clock,
                                so it does not clash with another simulation on the domain
   - /hand_mjc/marker           visualization_msgs/Marker (10 Hz): the hand with its MuJoCo
-                               shape, locked to its TF frame so RViz draws it where TF is
-  - TF                         <frame_id> -> <body_name>
+                               shape (one marker per geom), locked to its TF frame so RViz
+                               draws it where TF is
+  - TF                         <frame_id> -> <body_name>: position and orientation (6-D)
   Scenario mode only, for analysis (the robot side never reads them):
-  - /hand_mjc/twist            geometry_msgs/TwistStamped: true hand velocity (analytic)
+  - /hand_mjc/twist            geometry_msgs/TwistStamped: true hand velocity and angular
+                               velocity (world frame; analytic)
   - /hand_mjc/event            std_msgs/String: JSON per scenario event (phase changes,
                                perturbations, start, end) with scenario time and ROS stamp
   - /hand_mjc/scenario         std_msgs/String (transient local): the resolved scenario, JSON
@@ -58,6 +60,7 @@ class HandMjc:
         p('start_position', [0.45, 0.0, 0.35])
         p('sine_amplitude', [0.1, 0.25, 0.04])
         p('sine_frequency', 0.08)
+        p('sine_rotation_amplitude', [0.0, 0.0, 0.0])
         p('random_range', [0.1, 0.25, 0.04])
         p('random_speed', 0.1)
         p('random_seed', 0)
@@ -88,6 +91,7 @@ class HandMjc:
                 random_seed=g('random_seed'),
                 random_center=g('random_center'),
                 random_keepout_radius=g('random_keepout_radius'),
+                sine_rotation_amplitude=g('sine_rotation_amplitude'),
             )
         self._t0 = None  # simulation time of the scenario's t = 0 (None: not started)
         self._last_event_t = 0.0
@@ -157,13 +161,19 @@ class HandMjc:
 
     def _set_mocap(self) -> None:
         data = self._sim.data
+        orientation = None  # (x, y, z, w); None: keep the current one
         if self._target is not None:
             position = self._target
         elif self._scenario is not None:
-            position = self._scenario.position(self._scenario_time())
+            state = self._scenario.sample(self._scenario_time())
+            position, orientation = state.position, state.orientation
         else:
             position = self._motion.position(data.time, self._sim.model.opt.timestep)
+            orientation = self._motion.orientation(data.time)
         data.mocap_pos[self._mocap_id] = position
+        if orientation is not None:
+            x, y, z, w = orientation
+            data.mocap_quat[self._mocap_id] = [w, x, y, z]  # MuJoCo order
 
     def _tick(self) -> None:
         self._sim.step()
@@ -192,7 +202,8 @@ class HandMjc:
         tf.transform.translation.x = x
         tf.transform.translation.y = y
         tf.transform.translation.z = z
-        tf.transform.rotation.w = 1.0
+        r = tf.transform.rotation
+        r.x, r.y, r.z, r.w = self._sim.orientation(self._body_id)
         self._tf.sendTransform(tf)
 
         if self._scenario is not None:
@@ -200,19 +211,22 @@ class HandMjc:
 
         if self._ticks % self._marker_every:
             return
-        kind, extent, rgba = self._sim.shape(self._body_id)
-        marker = Marker()
-        marker.header.stamp = stamp
-        marker.header.frame_id = self._body_name  # at the hand's TF frame, redrawn with TF
-        marker.frame_locked = True
-        marker.ns = 'hand_mjc'
-        marker.id = 0
-        marker.type = Marker.CUBE if kind == 'box' else Marker.SPHERE
-        marker.action = Marker.ADD
-        marker.pose.orientation.w = 1.0
-        marker.scale.x, marker.scale.y, marker.scale.z = extent
-        marker.color.r, marker.color.g, marker.color.b, marker.color.a = rgba
-        self._marker_pub.publish(marker)
+        for i, (kind, extent, rgba, position, orientation) in enumerate(
+                self._sim.shapes(self._body_id)):
+            marker = Marker()
+            marker.header.stamp = stamp
+            marker.header.frame_id = self._body_name  # at the hand's TF frame, redrawn with TF
+            marker.frame_locked = True
+            marker.ns = 'hand_mjc'
+            marker.id = i
+            marker.type = Marker.CUBE if kind == 'box' else Marker.SPHERE
+            marker.action = Marker.ADD
+            marker.pose.position.x, marker.pose.position.y, marker.pose.position.z = position
+            o = marker.pose.orientation
+            o.x, o.y, o.z, o.w = orientation
+            marker.scale.x, marker.scale.y, marker.scale.z = extent
+            marker.color.r, marker.color.g, marker.color.b, marker.color.a = rgba
+            self._marker_pub.publish(marker)
 
     def _publish_scenario(self, header) -> None:
         """Publish the true velocity and the events that became due since the last tick."""
@@ -220,8 +234,11 @@ class HandMjc:
         twist = TwistStamped()
         twist.header = header
         if self._target is None and t >= 0.0:
-            v = [float(x) for x in self._scenario.sample(t).velocity]
+            state = self._scenario.sample(t)
+            v = [float(x) for x in state.velocity]
+            w = [float(x) for x in state.angular_velocity]
             twist.twist.linear.x, twist.twist.linear.y, twist.twist.linear.z = v
+            twist.twist.angular.x, twist.twist.angular.y, twist.twist.angular.z = w
         self._twist_pub.publish(twist)
         if t < 0.0:
             return

@@ -1,0 +1,38 @@
+# N4: reach and present while the hand turns (orientation following, Follow HOLD vs FULL).
+# Labels per value: literature | data | swept (no data yet; see HAND_SCENARIO_DESIGN.md).
+# Rotations are rotation vectors (rad) in the world frame = robot base; the receiver faces the
+# robot from +x, so x is about the forearm (pronation/supination), y about the wrist's
+# flexion/extension axis, z about the vertical (with the palm up: radial/ulnar deviation).
+# Position values are those of N2, so the position part is comparable.
+name: N4_present_turn
+class: N
+purpose: orientation following; TCP turn error and wrist motion, HOLD vs FULL (vs CONE later)
+region: default
+rest: {region: rest}
+phases:
+  - wait: {onset: {uniform: [0.2, 0.4]}}          # B6, as N1
+  - reach:
+      to: {region: transfer}
+      duration: {uniform: [0.8, 1.4]}             # B1, as N1
+      peak_at: {uniform: [0.40, 0.50]}            # B2, as N1
+      scatter: 0.01                               # B5, as N1
+      correct: true                               # B4, as N1
+      turn:                                       # swept: the hand turns during the reach;
+        - {uniform: [-0.6, 0.6]}                  #   forearm up to +-34 deg,
+        - {uniform: [-0.2, 0.2]}                  #   wrist flexion/extension +-11 deg,
+        - {uniform: [-0.3, 0.3]}                  #   about the vertical +-17 deg
+                                                  # (bounds inside the functional range of the
+                                                  # forearm and wrist; replace by data, S10)
+  - present:
+      duration: 3.0
+      drift_speed: {uniform: [0.01, 0.03]}        # B7, as N2
+      turn_drift_speed: {uniform: [0.03, 0.10]}   # swept: slow turning while presenting,
+                                                  # within 0.15 rad (TURN_DRIFT_RADIUS)
+  - turn:                                         # swept: a deliberate turn of the forearm
+      rotation: [{choice: [-0.8, -0.5, 0.5, 0.8]}, 0.0, 0.0]   # 29 or 46 deg, either way
+      duration: {uniform: [0.6, 1.0]}             # peak 0.9-2.5 rad/s
+  - present:
+      duration: 4.0
+      drift_speed: {uniform: [0.01, 0.03]}
+      turn_drift_speed: {uniform: [0.03, 0.10]}
+  - withdraw: {duration: {uniform: [0.6, 1.0]}}   # swept; turns back to the rest orientation

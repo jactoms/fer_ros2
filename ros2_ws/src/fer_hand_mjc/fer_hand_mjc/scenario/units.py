@@ -12,6 +12,10 @@ With tau = (t - start) / T clamped to [0, 1], the hand moves by D * f(tau):
 Every minjerk and bump unit starts and ends at rest (velocity and acceleration 0) and has bounded
 jerk, so any sum of them is smooth (superposition: Flash & Henis 1991; overlapping
 sub-movements: Lee et al. 1997). Position, velocity, acceleration and jerk are analytic.
+
+A unit can also turn the hand: by the rotation vector R * f(tau) (R = axis * angle, rad, world
+frame), with the same shape, so a turn of the forearm during a reach is the same unit as the
+reach (timeline.py composes the turns).
 """
 from __future__ import annotations
 
@@ -110,12 +114,17 @@ class Unit:
     warp: float = 0.0
     physical: bool = True
     label: str = ''
+    rotation: np.ndarray = field(default_factory=lambda: np.zeros(3), repr=False)
 
     def __post_init__(self) -> None:
         d = np.asarray(self.displacement, dtype=float).reshape(-1)
         if d.shape != (3,):
             raise ValueError(f'displacement needs 3 elements, got {d.size}')
         object.__setattr__(self, 'displacement', d)
+        r = np.asarray(self.rotation, dtype=float).reshape(-1)
+        if r.shape != (3,) or not np.all(np.isfinite(r)):
+            raise ValueError(f'rotation needs 3 finite elements, got {r.size}')
+        object.__setattr__(self, 'rotation', r)
         if self.profile not in PROFILES:
             raise ValueError(f"profile must be one of {PROFILES}, got '{self.profile}'")
         if not math.isfinite(self.start):
@@ -136,26 +145,36 @@ class Unit:
         """Time at which the unit is complete."""
         return self.start + self.duration
 
-    def state(self, t: float) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        """Offset, velocity, acceleration and jerk this unit adds at time t."""
-        zero = np.zeros(3)
+    def shape(self, t: float) -> Derivs:
+        """Return f and its first three time derivatives (1/s, 1/s^2, 1/s^3) at time t."""
         if self.duration == 0.0:
-            return (self.displacement.copy() if t >= self.start else zero), zero, zero, zero
+            return (1.0 if t >= self.start else 0.0), 0.0, 0.0, 0.0
         tau = (t - self.start) / self.duration
         if tau <= 0.0 or tau >= 1.0:
             done = tau >= 1.0 and self.profile == 'minjerk'
-            return (self.displacement.copy() if done else zero), zero, zero, zero
+            return (1.0 if done else 0.0), 0.0, 0.0, 0.0
         if self.profile == 'bump':
             f0, f1, f2, f3 = bump(tau)
         else:
             f0, f1, f2, f3 = warped_min_jerk(tau, self.warp)
         T = self.duration
+        return f0, f1 / T, f2 / T ** 2, f3 / T ** 3
+
+    def state(self, t: float) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Offset, velocity, acceleration and jerk this unit adds at time t."""
+        f0, f1, f2, f3 = self.shape(t)
         d = self.displacement
-        return d * f0, d * (f1 / T), d * (f2 / T ** 2), d * (f3 / T ** 3)
+        return d * f0, d * f1, d * f2, d * f3
+
+    def turn(self, t: float) -> Tuple[np.ndarray, np.ndarray]:
+        """Return the rotation vector and its rate (rad, rad/s) this unit adds at time t."""
+        f0, f1, _, _ = self.shape(t)
+        return self.rotation * f0, self.rotation * f1
 
 
 def reach(start: float, duration: float, frm: Sequence[float], to: Sequence[float],
-          warp: float = 0.0, label: str = 'reach') -> Unit:
-    """Minimum-jerk unit from point frm to point to (a convenience for B1)."""
+          warp: float = 0.0, label: str = 'reach',
+          rotation: Sequence[float] = (0.0, 0.0, 0.0)) -> Unit:
+    """Minimum-jerk unit from point frm to point to (a convenience for B1), turning by rotation."""
     return Unit(start, duration, np.asarray(to, float) - np.asarray(frm, float),
-                warp=warp, label=label)
+                warp=warp, label=label, rotation=np.asarray(rotation, float))

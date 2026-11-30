@@ -7,18 +7,26 @@ A scenario file (scenarios/*.yaml) has
 and either `phases` (a list, each item one of the phases below) or `replay` (a recorded
 trajectory, see replay.py: {file, speed, offset}).
 
-Phases, in order of their items (times in s, positions in m, specs see sampling.py):
+Phases, in order of their items (times in s, positions in m, angles in rad, specs see
+sampling.py; rotations are rotation vectors, axis * angle in the world frame, see rotation.py):
   wait:     {onset}                         hand at rest until onset has passed (B6)
-  reach:    {to, duration, peak_at, scatter, correct}
+  reach:    {to, duration, peak_at, scatter, correct, turn}
             minimum-jerk reach to `to` (default {region: transfer}); peak speed at fraction
             peak_at (B2, default 0.5); end-point error sd = scatter * peak speed (B5), corrected
-            if correct (B4, default true)
+            if correct (B4, default true); the hand turns by `turn` during it (default none)
   change:   {after_reach_start, offset, duration}
             target change: a second unit (B3) starting after_reach_start after the last reach
-  present:  {duration, drift_speed, drift_unit_duration}
-            hand presents; drift (B7) within DRIFT_RADIUS of the presentation point
-  jump:     {offset}                        instant step (class S only)
-  withdraw: {to, duration}                  reach back (default {region: rest})
+  present:  {duration, drift_speed, drift_unit_duration, turn_drift_speed}
+            hand presents; drift (B7) within DRIFT_RADIUS of the presentation point, and drift
+            of the orientation at turn_drift_speed (rad/s) within about TURN_DRIFT_RADIUS of
+            the presented orientation (a box on the sum of the drift turns)
+  turn:     {rotation, duration, peak_at}   minimum-jerk turn, the position kept
+  jump:     {offset, turn}                  instant step of the position and/or the orientation
+                                            (class S only)
+  withdraw: {to, duration}                  reach back (default {region: rest}), turning back
+                                            to the rest orientation
+The hand starts at the rest orientation (the world frame's). Scenarios without a turn draw the
+same values with the same seed as before the orientation existed.
 
 resolve() repeats the draw (attempt 0, 1, ...) until the motion passes the region check, and
 returns a Resolved: only concrete numbers, rebuildable without the sampler, published and stored
@@ -43,13 +51,16 @@ import yaml
 CLASSES = ('N', 'P', 'S')
 MAX_ATTEMPTS = 200
 DRIFT_RADIUS = 0.05  # m; engineering choice: drift stays near the presentation point
+# rad (~9 deg); engineering choice: orientation drift stays near the presented orientation
+TURN_DRIFT_RADIUS = 0.15
 TOP_KEYS = {'name', 'class', 'purpose', 'region', 'rest', 'phases', 'replay'}
 PHASE_KEYS = {
     'wait': {'onset'},
-    'reach': {'to', 'duration', 'peak_at', 'scatter', 'correct'},
+    'reach': {'to', 'duration', 'peak_at', 'scatter', 'correct', 'turn'},
     'change': {'after_reach_start', 'offset', 'duration'},
-    'present': {'duration', 'drift_speed', 'drift_unit_duration'},
-    'jump': {'offset'},
+    'present': {'duration', 'drift_speed', 'drift_unit_duration', 'turn_drift_speed'},
+    'turn': {'rotation', 'duration', 'peak_at'},
+    'jump': {'offset', 'turn'},
     'withdraw': {'to', 'duration'},
 }
 
@@ -121,6 +132,8 @@ def check(spec: Any, path: str = '<scenario>') -> None:
             raise ValueError(f'{path}: phase {i} ({kind}): unknown keys {sorted(unknown)}')
         if kind == 'jump' and spec['class'] != 'S':
             raise ValueError(f'{path}: jump is not physical: class S only')
+        if kind == 'jump' and not {'offset', 'turn'} & set(params):
+            raise ValueError(f'{path}: phase {i} (jump): needs offset or turn')
 
 
 @dataclass
@@ -148,7 +161,8 @@ class Resolved:
         tl = Timeline(self.rest)
         for u in self.units:
             tl.add(Unit(u['start'], u['duration'], u['displacement'], profile=u['profile'],
-                        warp=u['warp'], physical=u['physical'], label=u['label']))
+                        warp=u['warp'], physical=u['physical'], label=u['label'],
+                        rotation=u.get('rotation', [0.0, 0.0, 0.0])))
         for e in self.events:
             tl.add_event(e['t'], e['kind'], **e['data'])
         return tl
@@ -240,8 +254,10 @@ def _draw(spec: Mapping[str, Any], rng: np.random.Generator, region: Region, see
             error = blocks.scatter_error(rng, coefficient, float(np.linalg.norm(to - pos)),
                                          duration)
             sampler.record[f'{key}.error'] = [float(v) for v in error]
+            turn = (sampler.vector(params['turn'], f'{key}.turn') if 'turn' in params
+                    else np.zeros(3))
             blocks.add_reach(tl, t, pos, to, duration, peak_at=peak_at, error=error,
-                             correct=bool(params.get('correct', True)))
+                             correct=bool(params.get('correct', True)), rotation=turn)
             tl.add_event(t, 'phase', name='reach', target=[float(v) for v in to],
                          duration=duration,
                          peak_speed=1.875 * float(np.linalg.norm(to + error - pos)) / duration)
@@ -269,18 +285,42 @@ def _draw(spec: Mapping[str, Any], rng: np.random.Generator, region: Region, see
             box = Box(pos - DRIFT_RADIUS, pos + DRIFT_RADIUS)
             net = blocks.add_drift(tl, rng, t, duration, speed, pos, box,
                                    unit_duration=(float(lo), float(hi)))
+            if 'turn_drift_speed' in params:
+                turn_speed = sampler.scalar(params['turn_drift_speed'],
+                                            f'{key}.turn_drift_speed')
+                rot = tl.rotation_vector(t)
+                turn_box = Box(rot - TURN_DRIFT_RADIUS, rot + TURN_DRIFT_RADIUS)
+                blocks.add_drift(tl, rng, t, duration, turn_speed, rot, turn_box,
+                                 unit_duration=(float(lo), float(hi)), turn=True)
             resolved.present.append((t, t + duration))
             t += duration
             pos = pos + net
+        elif kind == 'turn':
+            rotation = sampler.vector(params['rotation'], f'{key}.rotation')
+            duration = sampler.scalar(params['duration'], f'{key}.duration')
+            peak_at = sampler.scalar(params.get('peak_at', 0.5), f'{key}.peak_at')
+            blocks.add_turn(tl, t, rotation, duration, peak_at=peak_at)
+            tl.add_event(t, 'phase', name='turn', rotation=[float(v) for v in rotation],
+                         duration=duration,
+                         peak_angular_speed=1.875 * float(np.linalg.norm(rotation)) / duration)
+            t += duration
         elif kind == 'jump':
-            offset = sampler.vector(params['offset'], f'{key}.offset')
-            blocks.add_jump(tl, t, offset)
-            tl.add_event(t, 'perturbation', type='jump', offset=[float(v) for v in offset])
+            offset = (sampler.vector(params['offset'], f'{key}.offset') if 'offset' in params
+                      else np.zeros(3))
+            turn = (sampler.vector(params['turn'], f'{key}.turn') if 'turn' in params
+                    else np.zeros(3))
+            blocks.add_jump(tl, t, offset, rotation=turn)
+            data = {'offset': [float(v) for v in offset]}
+            if 'turn' in params:
+                data['turn'] = [float(v) for v in turn]
+            tl.add_event(t, 'perturbation', type='jump', **data)
             pos = pos + offset
         elif kind == 'withdraw':
             to = sampler.vector(params.get('to', {'region': 'rest'}), f'{key}.to')
             duration = sampler.scalar(params['duration'], f'{key}.duration')
-            blocks.add_reach(tl, t, pos, to, duration, label='withdraw')
+            # Turning by -phi undoes the orientation exp(phi) the hand has now.
+            blocks.add_reach(tl, t, pos, to, duration, label='withdraw',
+                             rotation=-tl.rotation_vector(t))
             tl.add_event(t, 'phase', name='withdraw', target=[float(v) for v in to])
             t += duration
             pos = to
@@ -288,6 +328,7 @@ def _draw(spec: Mapping[str, Any], rng: np.random.Generator, region: Region, see
     resolved.sampled = sampler.record
     resolved.units = [{'start': u.start, 'duration': u.duration,
                        'displacement': [float(v) for v in u.displacement],
+                       'rotation': [float(v) for v in u.rotation],
                        'profile': u.profile, 'warp': u.warp, 'physical': u.physical,
                        'label': u.label} for u in tl.units]
     resolved.events = [{'t': e.t, 'kind': e.kind, 'data': e.data} for e in tl.events]

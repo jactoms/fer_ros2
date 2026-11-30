@@ -14,6 +14,8 @@ fer_hand_mjc:
     start_position: [0.45, 0.0, 0.35]
     sine_amplitude: [0.1, 0.25, 0.04] # sine: +- around start_position
     sine_frequency: 0.08              # sine: Hz (peak hand speed ~0.14 m/s)
+    sine_rotation_amplitude: [0.0, 0.0, 0.0] # sine: turn +- this rotation vector (rad, world
+                                      # frame), in phase; e.g. [0.5, 0.0, 0.0]: +-29 deg about x
     # random: waypoints within random_center +- random_range, around the robot (x -0.45..0.55,
     # y -0.55..0.55, z 0.31..0.39), but never through it: the hand centre stays more than
     # random_keepout_radius from the base axis, paths included. Outside the Follow workspace of

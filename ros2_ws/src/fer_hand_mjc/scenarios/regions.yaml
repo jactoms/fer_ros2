@@ -17,3 +17,4 @@ default:
   keepout_radius: 0.30              # hand centre never closer to the base axis (as `random`)
   z_min: 0.05
   max_speed: 2.0                    # m/s, sanity limit for human-like (physical) motion
+  max_angular_speed: 6.0            # rad/s, the same for turning (engineering sanity limit)

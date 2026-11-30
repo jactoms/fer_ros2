@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 import time
-from typing import Callable, Tuple
+from typing import Callable, List, Tuple
 
 from ament_index_python.packages import get_package_share_directory
 import mujoco
@@ -65,9 +65,38 @@ class RealTimeSim:
         rgba = self.model.mat_rgba[mat] if mat >= 0 else self.model.geom_rgba[g]
         return kind, extent, tuple(float(v) for v in rgba)
 
+    def shapes(self, body_id: int) -> List[Tuple[str, Tuple[float, ...], ...]]:
+        """
+        Return the shapes of all the body's geoms, for RViz markers.
+
+        Returns (kind, extent, rgba, position, orientation) per geom as in shape(), with the
+        geom's pose in the body frame (orientation x, y, z, w).
+        """
+        result = []
+        first = self.model.body_geomadr[body_id]
+        for g in range(first, first + self.model.body_geomnum[body_id]):
+            size = [float(v) for v in self.model.geom_size[g]]
+            if self.model.geom_type[g] == mujoco.mjtGeom.mjGEOM_BOX:
+                kind, extent = 'box', tuple(2.0 * v for v in size)
+            elif self.model.geom_type[g] == mujoco.mjtGeom.mjGEOM_SPHERE:
+                kind, extent = 'sphere', (2.0 * size[0],) * 3
+            else:
+                raise ValueError(f'body {body_id}: only sphere and box geoms are supported')
+            mat = self.model.geom_matid[g]
+            rgba = self.model.mat_rgba[mat] if mat >= 0 else self.model.geom_rgba[g]
+            w, x, y, z = (float(v) for v in self.model.geom_quat[g])
+            result.append((kind, extent, tuple(float(v) for v in rgba),
+                           tuple(float(v) for v in self.model.geom_pos[g]), (x, y, z, w)))
+        return result
+
     def position(self, body_id: int) -> Tuple[float, float, float]:
         """Body position in the world frame."""
         return tuple(float(v) for v in self.data.xpos[body_id])
+
+    def orientation(self, body_id: int) -> Tuple[float, float, float, float]:
+        """Return the body orientation in the world frame, quaternion (x, y, z, w)."""
+        w, x, y, z = (float(v) for v in self.data.xquat[body_id])
+        return x, y, z, w
 
     def start(self, viewer: bool, logger) -> None:
         """Open the viewer (if asked and possible) and start the real-time clock."""

@@ -11,6 +11,8 @@ import math
 import random
 from typing import List, Optional, Sequence
 
+from fer_hand_mjc.scenario.rotation import quat_from_rotvec
+
 MOTIONS = ('static', 'sine', 'random')
 
 
@@ -18,7 +20,9 @@ class HandMotion:
     """
     Scripted hand position.
 
-    static: hold start; sine: oscillate around start with sine_amplitude and sine_frequency;
+    static: hold start; sine: oscillate around start with sine_amplitude and sine_frequency,
+    and turn back and forth by the rotation vector sine_rotation_amplitude (rad, world frame;
+    default none) in phase with it;
     random: move at random_speed to seeded random waypoints inside random_center +- random_range
     (random_center defaults to start), a new one on arrival (same random_seed, same path).
     random_keepout_radius > 0 keeps the hand centre out of the vertical cylinder of that radius
@@ -37,14 +41,15 @@ class HandMotion:
         random_seed: int = 0,
         random_center: Optional[Sequence[float]] = None,
         random_keepout_radius: float = 0.0,
+        sine_rotation_amplitude: Sequence[float] = (0.0, 0.0, 0.0),
     ) -> None:
         if motion not in MOTIONS:
             raise ValueError(f"motion must be one of {MOTIONS}, got '{motion}'")
         center = start if random_center is None else random_center
         if (len(start) != 3 or len(sine_amplitude) != 3 or len(random_range) != 3
-                or len(center) != 3):
-            raise ValueError('start_position, sine_amplitude, random_range and random_center '
-                             'must have 3 elements')
+                or len(center) != 3 or len(sine_rotation_amplitude) != 3):
+            raise ValueError('start_position, sine_amplitude, random_range, random_center and '
+                             'sine_rotation_amplitude must have 3 elements')
         if random_speed <= 0.0:
             raise ValueError('random_speed must be > 0')
         if random_keepout_radius < 0.0:
@@ -54,6 +59,7 @@ class HandMotion:
         self.motion = motion
         self._start = list(start)
         self._amplitude = list(sine_amplitude)
+        self._rotation_amplitude = [float(a) for a in sine_rotation_amplitude]
         self._frequency = sine_frequency
         self._range = list(random_range)
         self._center = list(center)
@@ -71,6 +77,13 @@ class HandMotion:
         if self.motion == 'random':
             return self._random_step(dt)
         return list(self._start)
+
+    def orientation(self, t: float) -> List[float]:
+        """Return the hand quaternion (x, y, z, w) at time t; it turns only with sine."""
+        if self.motion != 'sine':
+            return [0.0, 0.0, 0.0, 1.0]
+        s = math.sin(2.0 * math.pi * self._frequency * t)
+        return [float(c) for c in quat_from_rotvec([a * s for a in self._rotation_amplitude])]
 
     def _new_goal(self) -> List[float]:
         """Next waypoint: random in the box, reachable without crossing the keep-out."""
