@@ -301,6 +301,95 @@ TEST(FollowLaw, AngularFeedforwardKeepsUpWithATurningGoal)
   EXPECT_NEAR(behind(5), 0.7, 1e-12);
 }
 
+TEST(StoppableSpeed, ReactionDelayAndBrakingFitTheDistance)
+{
+  EXPECT_NEAR(stoppable_speed(0.1, 1.0, 0.0), std::sqrt(0.2), 1e-12);  // sqrt(2 a d) without delay
+  const double v = stoppable_speed(0.1, 2.0, 0.12);
+  EXPECT_NEAR(v * 0.12 + v * v / (2.0 * 2.0), 0.1, 1e-12);  // delay distance + braking distance
+  EXPECT_EQ(stoppable_speed(0.0, 2.0, 0.1), 0.0);
+  EXPECT_TRUE(std::isinf(stoppable_speed(0.1, 0.0, 0.1)));  // off
+}
+
+TEST(FollowLaw, StopSafeCutsTheWholeCommandTowardsTheGoal)
+{
+  // 2 cm behind a goal that moves on at 0.5 m/s: feed-forward + gain = 0.54 m/s towards it; the
+  // TCP could stop within 2 cm only from stoppable_speed(0.02, 2, 0.12) = 0.13 m/s.
+  FollowGains gains;
+  gains.stop_acceleration = 2.0;
+  gains.stop_delay = 0.12;
+  const auto twist =
+    follow_twist(at(0.4, 0, 0.5), at(0.42, 0, 0.5), Eigen::Vector3d(0.5, 0, 0), gains);
+  EXPECT_NEAR(twist(0), stoppable_speed(0.02, 2.0, 0.12), 1e-12);
+  // Off by default: the same case commands 0.5 + 2 * 0.02.
+  EXPECT_NEAR(
+    follow_twist(at(0.4, 0, 0.5), at(0.42, 0, 0.5), Eigen::Vector3d(0.5, 0, 0), {})(0), 0.54,
+    1e-12);
+}
+
+TEST(FollowLaw, StopSafeLeavesMotionAcrossAndAwayFromTheGoalAlone)
+{
+  FollowGains gains;
+  gains.stop_acceleration = 2.0;
+  gains.stop_delay = 0.12;
+  // Goal 2 cm ahead in x, moving in y at 0.5 m/s: only the x part (0.04 m/s, below the limit)
+  // points at the goal; the y part passes unchanged.
+  const auto across =
+    follow_twist(at(0.4, 0, 0.5), at(0.42, 0, 0.5), Eigen::Vector3d(0, 0.5, 0), gains);
+  EXPECT_NEAR(across(1), 0.5, 1e-12);
+  EXPECT_NEAR(across(0), 0.04, 1e-12);
+  // Goal behind the TCP moving away (negative along the error): never cut.
+  const auto away =
+    follow_twist(at(0.4, 0, 0.5), at(0.42, 0, 0.5), Eigen::Vector3d(-0.5, 0, 0), gains);
+  EXPECT_NEAR(away(0), -0.46, 1e-12);
+}
+
+TEST(FollowLaw, StopSafeRotationCutsTheTurnTowardsTheGoalOrientation)
+{
+  FollowGains gains;
+  gains.stop_rotation_acceleration = 5.0;
+  gains.stop_delay = 0.12;
+  Eigen::Isometry3d goal = at(0.4, 0, 0.5);
+  goal.linear() = turn(0.05, Eigen::Vector3d::UnitZ());  // 0.05 rad ahead, turning at 2 rad/s
+  const auto twist =
+    follow_twist(at(0.4, 0, 0.5), goal, Eigen::Vector3d::Zero(), gains, Eigen::Vector3d(0, 0, 2));
+  EXPECT_NEAR(twist(5), stoppable_speed(0.05, 5.0, 0.12), 1e-12);
+}
+
+TEST(FollowLaw, StopSafeKeepsADelayedAccelerationLimitedArmFromOvershootingAStoppingGoal)
+{
+  // The L1 case in 1-D: the goal slides 20 cm in 0.7 s (minimum jerk) and stops; the arm follows
+  // the command 0.12 s late and accelerates at most 2 m/s² (the loop model calibrated on the
+  // simulation). Without stop-safe it overshoots by several cm; with it by under 2 cm.
+  const auto run = [](const FollowGains & gains)
+  {
+    const double dt = 0.01, delay = 0.12, accel = 2.0;
+    std::deque<double> pending(static_cast<std::size_t>(delay / dt), 0.0);
+    double x = 0.0, v = 0.0, ff = 0.0, last_goal = 0.0, past = 0.0;
+    for (int k = 0; k < 400; ++k)
+    {
+      const double u = std::clamp((k * dt - 1.0) / 0.7, 0.0, 1.0);
+      const double goal = 0.2 * u * u * u * (10 - 15 * u + 6 * u * u);
+      ff += dt / (0.05 + dt) * ((goal - last_goal) / dt - ff);
+      last_goal = goal;
+      pending.push_back(
+        follow_twist(at(x, 0, 0), at(goal, 0, 0), Eigen::Vector3d(ff, 0, 0), gains)(0));
+      const double want = pending.front();
+      pending.pop_front();
+      v += std::clamp(want - v, -accel * dt, accel * dt);
+      x += v * dt;
+      past = std::max(past, x - 0.2);
+    }
+    return past;
+  };
+  FollowGains off;
+  FollowGains on;
+  on.stop_acceleration = 2.0;
+  on.stop_delay = 0.12;
+  const double without = run(off), with = run(on);
+  EXPECT_GT(without, 0.04) << without;
+  EXPECT_LT(with, 0.02) << with;
+}
+
 TEST(AngularVelocityEstimator, ZeroUntilTwoSamples)
 {
   AngularVelocityEstimator estimator(0.0);

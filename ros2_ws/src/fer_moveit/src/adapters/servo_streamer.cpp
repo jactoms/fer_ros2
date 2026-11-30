@@ -66,11 +66,12 @@ ShapingLimits read_limits(const rclcpp::Node::SharedPtr & node, const std::strin
   return limits;
 }
 
-/// follow_shaping.<profile>.approach_acceleration: the TCP deceleration the brake-aware approach
-/// may assume with this profile; missing = 0 (none).
-double read_approach_acceleration(const rclcpp::Node::SharedPtr & node, const std::string & profile)
+/// follow_shaping.<profile>.<key>: a deceleration the follow law may assume with this profile
+/// (approach_acceleration, stop_acceleration, stop_rotation_acceleration); missing = 0 (none).
+double read_profile_deceleration(
+  const rclcpp::Node::SharedPtr & node, const std::string & profile, const std::string & key)
 {
-  const auto full = "follow_shaping." + profile + ".approach_acceleration";
+  const auto full = "follow_shaping." + profile + "." + key;
   if (!node->has_parameter(full))
   {
     node->declare_parameter(full, 0.0);
@@ -182,11 +183,16 @@ ServoStreamer::ServoStreamer(const rclcpp::Node::SharedPtr & node)
   {
     throw std::runtime_error("follow_shaping." + profile + ": " + e.what());
   }
-  approach_acceleration_ = read_approach_acceleration(node_, profile);
+  approach_acceleration_ = read_profile_deceleration(node_, profile, "approach_acceleration");
+  stop_acceleration_ = read_profile_deceleration(node_, profile, "stop_acceleration");
+  stop_rotation_acceleration_ =
+    read_profile_deceleration(node_, profile, "stop_rotation_acceleration");
   RCLCPP_INFO(
     node_->get_logger(),
-    "follow: joint shaping with profile '%s' (from %s), approach acceleration %.2f m/s²",
-    profile.c_str(), source.c_str(), approach_acceleration_);
+    "follow: joint shaping with profile '%s' (from %s), approach acceleration %.2f m/s², stop "
+    "acceleration %.2f m/s² / %.2f rad/s²",
+    profile.c_str(), source.c_str(), approach_acceleration_, stop_acceleration_,
+    stop_rotation_acceleration_);
 
   // Joint-limit guard: the group's position bounds minus Servo's margin, braking at half the
   // profile's acceleration (headroom for the controller's overshoot) with the profile's jerk.

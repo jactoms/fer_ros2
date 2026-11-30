@@ -212,7 +212,11 @@ MuJoCo.
    profile limit the motion). With an approach acceleration a > 0 (`follow_approach_acceleration`,
    by default the profile's `approach_acceleration`) the correction is brake-aware: gain × d near the goal, √(2a(d − d0/2)) beyond d0 = a / gain², so the TCP
    never approaches faster than it can brake from before the goal (no overshoot with
-   acceleration-limited profiles). Angular velocity ω = ω_goal + `follow_rotation_gain` ×
+   acceleration-limited profiles). **Stop-safe** (`follow_stop_*`, default on with the profile's
+   `stop_acceleration` / `stop_rotation_acceleration` and a 0.12 s delay): the
+   whole command's component towards the goal is cut so the TCP could still stop before the
+   goal's current position, reaction delay included (`core/follow_law` `stoppable_speed()`);
+   likewise for the rotation. Angular velocity ω = ω_goal + `follow_rotation_gain` ×
    (rotation TCP → goal, axis × angle), capped at `follow_max_rotation_speed` only if set. The
    goal-point velocity v_goal (finite difference of the goal position, low-pass
    `follow_velocity_time_constant`; with `FULL` it includes the turning offset) and, with `FULL`,
@@ -321,6 +325,7 @@ Follow (`/motion/follow`):
 | `follow_gain`, `follow_max_speed` | 2.0 1/s, 0 | TCP velocity = feedforward + gain × error; optional TCP speed cap in m/s, 0 = no cap (was 0.25 until 29 Nov) |
 | `follow_rotation_gain`, `follow_max_rotation_speed` | 2.0 1/s, 0 | the same for the orientation (towards the goal orientation of `orientation_mode`); cap in rad/s, 0 = no cap (was 0.5) |
 | `follow_approach_acceleration` | −1 | brake-aware approach: correction ≤ √(2a·d). < 0 = the active profile's `approach_acceleration`; 0 = off (plain proportional); > 0 = this value for every profile |
+| `follow_stop_acceleration`, `follow_stop_rotation_acceleration`, `follow_stop_delay` | −1, −1, 0.12 s | stop-safe: the whole command towards the goal (feed-forward included) ≤ the speed from which the TCP can still stop before the goal's current pose, v·delay + v²/(2a) ≤ distance (angle about the error axis). < 0 = the active profile's `stop_acceleration` / `stop_rotation_acceleration` (conservative 0.5 m/s² / 2 rad/s², max_sim90 1.5 / 6); 0 = off; > 0 = this value for every profile. Removes the overshoot when a fast hand stops (L1 20 cm slide: max_sim90 65 → 1 mm, conservative 114 → 0 mm; N4 46° turn: 11.6 → 1.3°). Costs lag while the hand keeps moving (sine 0.3 m/s: 19 → 36 mm); arrival after a reach unchanged |
 | `follow_velocity_time_constant` | 0.05 s | low-pass of the target velocity estimate |
 | `follow_velocity_hold`, `follow_velocity_fade` | 0.05 s, 0.05 s | feedforward in full while the newest target sample is this old, then faded to 0 |
 | `follow_feedback_period` | 0.1 s | feedback rate |
@@ -330,6 +335,7 @@ Follow (`/motion/follow`):
 | `follow_shaping_profile` | `conservative` | profile name, or `off`; used on the real robot and whenever the next one does not apply |
 | `follow_shaping_profile_mujoco` | `max_sim90` | profile with `hardware:=mujoco`; '' = `follow_shaping_profile` there too |
 | `follow_shaping.<profile>.max_velocity`, `.max_acceleration`, `.max_jerk` | see the YAML | 7 values each, `fer_joint1..7` |
+| `follow_shaping.<profile>.approach_acceleration`, `.stop_acceleration`, `.stop_rotation_acceleration` | see the YAML | decelerations the follow law may assume with the profile (m/s², rad/s²); missing = 0 (off) |
 | `follow_shaping.<profile>.approach_acceleration` | conservative 0.5, max_sim / max_sim90 1.0 m/s² | TCP deceleration the brake-aware approach assumes with this profile; missing = 0 (off) |
 | `follow_posture_gain` | 1.0 1/s | posture term; 0 = off |
 | `follow_posture_max_speed` | 0.2 rad/s | cap of the posture velocity (norm) |

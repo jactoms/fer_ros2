@@ -1,6 +1,8 @@
 #include "fer_moveit/core/follow_law.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 
 namespace fer_moveit
@@ -52,6 +54,32 @@ double approach_speed(double distance, const FollowGains & gains)
   return distance <= d0 ? gains.gain * distance : std::sqrt(2.0 * a * (distance - 0.5 * d0));
 }
 
+double stoppable_speed(double distance, double acceleration, double delay)
+{
+  if (acceleration <= 0.0)
+  {
+    return std::numeric_limits<double>::infinity();
+  }
+  if (distance <= 0.0)
+  {
+    return 0.0;
+  }
+  const double d = std::max(delay, 0.0);
+  return acceleration * (-d + std::sqrt(d * d + 2.0 * distance / acceleration));
+}
+
+namespace
+{
+
+// Cut the component of \p v along the unit vector \p u to at most \p limit (only towards u).
+Eigen::Vector3d limit_along(const Eigen::Vector3d & v, const Eigen::Vector3d & u, double limit)
+{
+  const double along = v.dot(u);
+  return along > limit ? Eigen::Vector3d(v - (along - limit) * u) : v;
+}
+
+}  // namespace
+
 Eigen::Isometry3d follow_goal(
   const Eigen::Isometry3d & target, const Eigen::Matrix3d & target_start,
   const Eigen::Isometry3d & offset, const Eigen::Matrix3d & tcp_start, OrientationMode mode)
@@ -80,12 +108,24 @@ Eigen::Matrix<double, 6, 1> follow_twist(
   const Eigen::Vector3d correction =
     distance > 0.0 ? Eigen::Vector3d(offset * (approach_speed(distance, gains) / distance))
                    : Eigen::Vector3d::Zero();
-  const Eigen::Vector3d linear = goal_velocity + correction;
+  Eigen::Vector3d linear = goal_velocity + correction;
+  if (gains.stop_acceleration > 0.0 && distance > 0.0)
+  {
+    linear = limit_along(
+      linear, offset / distance,
+      stoppable_speed(distance, gains.stop_acceleration, gains.stop_delay));
+  }
 
   // Rotation that turns the TCP orientation into the goal orientation, in the base frame.
   const Eigen::AngleAxisd error(goal.rotation() * tcp.rotation().transpose());
-  const Eigen::Vector3d angular =
+  Eigen::Vector3d angular =
     goal_angular_velocity + gains.rotation_gain * error.angle() * error.axis();
+  if (gains.stop_rotation_acceleration > 0.0 && error.angle() > 0.0)
+  {
+    angular = limit_along(
+      angular, error.axis(),
+      stoppable_speed(error.angle(), gains.stop_rotation_acceleration, gains.stop_delay));
+  }
 
   Eigen::Matrix<double, 6, 1> twist;
   twist << capped(linear, gains.max_speed), capped(angular, gains.max_rotation_speed);

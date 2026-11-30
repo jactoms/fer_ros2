@@ -21,7 +21,20 @@ struct FollowGains
   /// own velocity) is at most what can be braked to zero at this deceleration before arriving,
   /// sqrt(2 a d). Near the goal it is gain * d as without it (see approach_speed()).
   double approach_acceleration{0.0};
+  /// m/s², 0 = off. Stop-safe: the whole command towards the goal (feed-forward included) is
+  /// at most the speed from which the TCP can still stop before the goal's current position,
+  /// with stop_delay of reaction counted (stoppable_speed()). The approach_acceleration above
+  /// limits only the correction; a goal that moves and stops (a hand ending its move) can then
+  /// still be overshot because the fed-forward velocity arrives late.
+  double stop_acceleration{0.0};
+  double stop_rotation_acceleration{0.0};  ///< rad/s², the same for the orientation; 0 = off
+  double stop_delay{0.0};                  ///< s, reaction delay counted in the stopping distance
 };
+
+/// \brief Largest speed from which a TCP that reacts after \p delay and then brakes at
+/// \p acceleration stops within \p distance: v * delay + v² / (2 a) = distance.
+/// \return +infinity for acceleration <= 0 (no limit); 0 for distance <= 0.
+double stoppable_speed(double distance, double acceleration, double delay);
 
 /// \brief Speed towards the goal for a distance \p distance (m) to it.
 ///
@@ -76,7 +89,9 @@ Eigen::Isometry3d follow_goal(
 /// angular = goal_angular_velocity + rotation_gain * (rotation from tcp to goal as
 ///           axis * angle), capped at max_rotation_speed if > 0.
 /// The feedforwards goal_velocity and goal_angular_velocity keep the TCP up with a moving and
-/// turning goal instead of trailing it.
+/// turning goal instead of trailing it. With stop_acceleration (stop_rotation_acceleration) > 0
+/// the component towards the goal (about the error axis) is then cut to stoppable_speed() of
+/// the distance (angle), so the TCP can always stop before the goal's current pose.
 /// \return linear (m/s) then angular (rad/s).
 Eigen::Matrix<double, 6, 1> follow_twist(
   const Eigen::Isometry3d & tcp, const Eigen::Isometry3d & goal,

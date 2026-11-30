@@ -28,13 +28,15 @@ class FollowContract : public Contract
 protected:
   /// \param with_streamer false: the server gets no streamer factory.
   /// \param approach      the streamer's (= its shaping profile's) approach acceleration, m/s².
-  void start_follow(bool with_streamer = true, uint8_t start_error = 0, double approach = 0.0)
+  /// \param stop          the streamer's stop acceleration, m/s² (and rad/s²).
+  void start_follow(
+    bool with_streamer = true, uint8_t start_error = 0, double approach = 0.0, double stop = 0.0)
   {
     if (with_streamer)
     {
-      make_streamer_ = [this, start_error, approach]
+      make_streamer_ = [this, start_error, approach, stop]
       {
-        auto streamer = std::make_unique<FakeStreamer>(start_error, approach);
+        auto streamer = std::make_unique<FakeStreamer>(start_error, approach, stop);
         streamer_ = streamer.get();
         return streamer;
       };
@@ -208,6 +210,24 @@ TEST_F(FollowContract, ApproachAccelerationComesFromTheStreamersProfile)
   ASSERT_TRUE(streaming(20));
   EXPECT_NEAR(streamer_.load()->last_twist()(0), std::sqrt(0.0175), 1e-6);
   EXPECT_DOUBLE_EQ(streamer_.load()->last_velocity_scaling.load(), 1.0);
+  follow_client_->async_cancel_goal(handle);
+  ASSERT_TRUE(wait(result));
+  EXPECT_EQ(result.get().result->outcome.code, Outcome::CANCELLED);
+}
+
+TEST_F(FollowContract, StopSafeComesFromTheStreamersProfile)
+{
+  // follow_stop_acceleration / _rotation_ are not set (default -1): the streamer's profile
+  // decides; follow_stop_delay defaults to 0.12 s. With 0.1 m/s² and the goal 10 cm away the TCP
+  // may move at most 0.1 (-0.12 + sqrt(0.0144 + 2)) = 0.1299 m/s towards it (it can still stop
+  // in time), instead of the plain 2/s * 0.1 m = 0.2 m/s.
+  start_follow(true, 0, 0.0, 0.1);
+  auto goal = follow_goal();
+  goal.speed_scaling = 1.0;
+  auto handle = send_follow(goal);
+  auto result = follow_client_->async_get_result(handle);
+  ASSERT_TRUE(streaming(20));
+  EXPECT_NEAR(streamer_.load()->last_twist()(0), 0.1 * (-0.12 + std::sqrt(0.0144 + 2.0)), 1e-6);
   follow_client_->async_cancel_goal(handle);
   ASSERT_TRUE(wait(result));
   EXPECT_EQ(result.get().result->outcome.code, Outcome::CANCELLED);

@@ -451,8 +451,10 @@ class FakeStreamer : public CartesianStreamer
 public:
   /// \param start_error 0: start() succeeds; else start() throws MotionError with this code.
   /// \param approach    what approach_acceleration() reports (m/s², 0 = none).
-  explicit FakeStreamer(uint8_t start_error = 0, double approach = 0.0)
-  : start_error_(start_error), approach_(approach)
+  /// \param stop        what stop_acceleration() and stop_rotation_acceleration() report (m/s²,
+  ///                    rad/s², 0 = none).
+  explicit FakeStreamer(uint8_t start_error = 0, double approach = 0.0, double stop = 0.0)
+  : start_error_(start_error), approach_(approach), stop_(stop)
   {
   }
 
@@ -469,6 +471,8 @@ public:
   }
 
   double approach_acceleration() const override { return approach_; }
+  double stop_acceleration() const override { return stop_; }
+  double stop_rotation_acceleration() const override { return stop_; }
 
   StreamStatus step(const Twist & twist) override
   {
@@ -501,6 +505,7 @@ public:
 private:
   uint8_t start_error_;
   double approach_;
+  double stop_;
   std::mutex mutex_;
   Twist last_twist_{Twist::Zero()};
 };

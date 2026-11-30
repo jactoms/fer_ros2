@@ -33,7 +33,8 @@ namespace fer_moveit
 /// Reads the `moveit_servo.*` parameters of the node, `follow_shaping_profile` (and, with the node
 /// parameter `hardware` = mujoco, `follow_shaping_profile_mujoco` if not empty),
 /// `follow_shaping.<profile>.max_velocity|max_acceleration|max_jerk` (one value per joint of the
-/// group) and `.approach_acceleration` (m/s², optional, 0 = none), `follow_posture_gain|max_speed|rest`,
+/// group), `.approach_acceleration` (m/s²), `.stop_acceleration` (m/s²) and
+/// `.stop_rotation_acceleration` (rad/s²) (each optional, 0 = none), `follow_posture_gain|max_speed|rest`,
 /// and needs `robot_description`, `robot_description_semantic`, `robot_description_kinematics` and
 /// `robot_description_planning` on it, as move_group does. start()'s velocity scaling scales the
 /// profile's velocity limits for that stream; with profile `off` it is ignored (warning).
@@ -46,6 +47,8 @@ public:
   double period() const override;
   void start(double velocity_scaling) override;
   double approach_acceleration() const override { return approach_acceleration_; }
+  double stop_acceleration() const override { return stop_acceleration_; }
+  double stop_rotation_acceleration() const override { return stop_rotation_acceleration_; }
   StreamStatus step(const Twist & twist) override;
   bool halt() override;
 
@@ -73,6 +76,8 @@ private:
   std::unique_ptr<JointLimitGuard> guard_;           // with shaper_ only
   rclcpp::Time stamp_;                               // time of the last command (period grid)
   double approach_acceleration_{0.0};                // m/s², of the profile; 0 = none
+  double stop_acceleration_{0.0};                    // m/s², of the profile; 0 = none
+  double stop_rotation_acceleration_{0.0};           // rad/s², of the profile; 0 = none
   double posture_gain_{0.0};                         // 1/s, 0 = no posture term
   double posture_max_speed_{0.2};                    // rad/s
   Eigen::VectorXd posture_rest_;                     // rad, the posture it pulls towards

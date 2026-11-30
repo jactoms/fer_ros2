@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <functional>
 #include <limits>
@@ -311,6 +312,14 @@ void MotionServer::follow(
   {
     gains.approach_acceleration = streamer.approach_acceleration();  // the profile's
   }
+  if (gains.stop_acceleration < 0.0)
+  {
+    gains.stop_acceleration = streamer.stop_acceleration();  // the profile's
+  }
+  if (gains.stop_rotation_acceleration < 0.0)
+  {
+    gains.stop_rotation_acceleration = streamer.stop_rotation_acceleration();
+  }
   const Eigen::Isometry3d offset = to_eigen(goal.offset);
 
   geometry_msgs::msg::TransformStamped target;
@@ -339,9 +348,11 @@ void MotionServer::follow(
   RCLCPP_INFO(
     node_->get_logger(),
     "follow: '%s', orientation %s, speed_scaling %.2f (of the joint velocity limits), approach "
-    "acceleration %.2f m/s²%s",
+    "acceleration %.2f m/s²%s, stop-safe %.2f m/s² / %.2f rad/s²%s",
     goal.target_frame.c_str(), full ? "FULL" : "HOLD", goal.speed_scaling,
-    gains.approach_acceleration, gains.approach_acceleration > 0.0 ? "" : " (off: proportional)");
+    gains.approach_acceleration, gains.approach_acceleration > 0.0 ? "" : " (off: proportional)",
+    gains.stop_acceleration, gains.stop_rotation_acceleration,
+    gains.stop_acceleration > 0.0 || gains.stop_rotation_acceleration > 0.0 ? "" : " (off)");
   on_started();
   const auto period = rclcpp::Duration::from_seconds(streamer.period());
   auto next = node_->now();
@@ -563,10 +574,14 @@ MotionServer::MotionServer(
   rest_timeout_(node->declare_parameter("rest_timeout", 3.0)),
   startup_timeout_(node->declare_parameter("startup_timeout", 10.0)),
   follow_gains_{
-    node->declare_parameter("follow_gain", 2.0), node->declare_parameter("follow_max_speed", 0.0),
+    node->declare_parameter("follow_gain", 2.0),
+    node->declare_parameter("follow_max_speed", 0.0),
     node->declare_parameter("follow_rotation_gain", 2.0),
     node->declare_parameter("follow_max_rotation_speed", 0.0),
-    node->declare_parameter("follow_approach_acceleration", -1.0)},
+    node->declare_parameter("follow_approach_acceleration", -1.0),
+    node->declare_parameter("follow_stop_acceleration", -1.0),
+    node->declare_parameter("follow_stop_rotation_acceleration", -1.0),
+    node->declare_parameter("follow_stop_delay", 0.12)},
   follow_velocity_time_constant_(node->declare_parameter("follow_velocity_time_constant", 0.05)),
   follow_velocity_fade_{
     node->declare_parameter("follow_velocity_hold", 0.05),
@@ -592,6 +607,14 @@ MotionServer::MotionServer(
     throw std::invalid_argument(
       "follow_max_speed and follow_max_rotation_speed must be >= 0 (0 = no cap)");
   }
+  if (
+    !std::isfinite(follow_gains_.stop_acceleration) ||
+    !std::isfinite(follow_gains_.stop_rotation_acceleration) || !(follow_gains_.stop_delay >= 0.0))
+  {
+    throw std::invalid_argument(
+      "follow_stop_acceleration and follow_stop_rotation_acceleration must be finite (< 0 = the "
+      "shaping profile's, 0 = off) and follow_stop_delay >= 0");
+  }
   const auto cap = [](double value, const char * unit)
   { return value > 0.0 ? std::to_string(value) + " " + unit : std::string("no cap"); };
   const double a = follow_gains_.approach_acceleration;
@@ -602,6 +625,16 @@ MotionServer::MotionServer(
     node->get_logger(), "follow: gain %.2f 1/s, max speed %s, max rotation speed %s, approach %s",
     follow_gains_.gain, cap(follow_gains_.max_speed, "m/s").c_str(),
     cap(follow_gains_.max_rotation_speed, "rad/s").c_str(), approach.c_str());
+  const auto stop = [](double value, const char * unit)
+  {
+    return value < 0.0   ? std::string("from the shaping profile")
+           : value > 0.0 ? std::to_string(value) + " " + unit
+                         : std::string("off");
+  };
+  RCLCPP_INFO(
+    node->get_logger(), "follow: stop-safe %s / %s, reaction delay %.2f s",
+    stop(follow_gains_.stop_acceleration, "m/s²").c_str(),
+    stop(follow_gains_.stop_rotation_acceleration, "rad/s²").c_str(), follow_gains_.stop_delay);
 
   tf_buffer_ = std::make_shared<tf2_ros::Buffer>(node->get_clock());
   tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_, node);

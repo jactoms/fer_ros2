@@ -24,6 +24,17 @@ fer_moveit_motion_server:
     # proportional); > 0: this value for every profile. 22 Nov, conservative, no caps, hand 41 cm
     # away: 0.5 m/s² removed the 60 mm overshoot (wp2_runs/2026-11-22_sim_damping).
     follow_approach_acceleration: -1.0  # m/s², -1 = from the profile
+    # Stop-safe: the whole command towards the goal, feed-forward included, is cut to the speed
+    # from which the TCP can still stop before the goal's current pose, with the reaction delay
+    # counted: v * delay + v^2 / (2 a) <= distance (angle). Removes the overshoot when a
+    # fast-moving hand stops (20 cm slide: 65 -> 1 mm with max_sim90; 114 -> 0 mm with
+    # conservative; 46 deg turn: 11.6 -> 1.3 deg); costs lag while the hand keeps moving (sine
+    # 0.3 m/s: 19 -> 36 mm with max_sim90). < 0: follow_shaping.<profile>.stop_acceleration /
+    # .stop_rotation_acceleration of the active profile; 0 = off; > 0: this value for every
+    # profile. The delay is the loop's (tracker to joint motion), not the profile's.
+    follow_stop_acceleration: -1.0      # m/s², -1 = from the profile
+    follow_stop_rotation_acceleration: -1.0  # rad/s², -1 = from the profile
+    follow_stop_delay: 0.12             # s, reaction delay of the loop (measured in MuJoCo)
     follow_velocity_time_constant: 0.05 # s, low-pass of the target velocity estimate
     # Target velocity fed forward in full while the newest target sample is at most
     # follow_velocity_hold old, then faded to 0 over follow_velocity_fade (a tracker that stopped
@@ -59,17 +70,25 @@ fer_moveit_motion_server:
     # approach_acceleration (m/s²): the TCP deceleration the brake-aware approach assumes with the
     # profile (see follow_approach_acceleration). 22 Nov, hand still 41 cm away, no caps:
     # conservative 0.5 -> 0 mm past (60 without); max_sim90 1.0 -> 0 mm past, within 5 cm in 1.04 s.
+    # stop_acceleration (m/s²), stop_rotation_acceleration (rad/s²): what stop-safe assumes (see
+    # follow_stop_acceleration); missing = off. Chosen so a stopping hand is not overshot by more
+    # than 20 mm / 3 deg (decision A): conservative 0.5 / 2.0 -> 0.1 mm / 0.0 deg (1.5 / 6.0 there:
+    # 29.5 mm / 10.5 deg); max_sim90 1.5 / 6.0 -> 0.9 mm / 1.3 deg (2.0 / 8.0: 13.5 mm / 3.1 deg).
     follow_shaping:
       conservative:                     # velocity and acceleration as joint_limits.yaml
         max_velocity: [2.175, 2.175, 2.175, 2.175, 2.61, 2.61, 2.61]        # rad/s
         max_acceleration: [3.75, 1.875, 2.5, 3.125, 3.75, 5.0, 5.0]         # rad/s², datasheet / 4
         max_jerk: [37.5, 18.75, 25.0, 31.25, 37.5, 50.0, 50.0]              # rad/s³, 10 x acceleration
         approach_acceleration: 0.5
+        stop_acceleration: 0.5
+        stop_rotation_acceleration: 2.0
       max_sim:                          # the FER datasheet
         max_velocity: [2.175, 2.175, 2.175, 2.175, 2.61, 2.61, 2.61]
         max_acceleration: [15.0, 7.5, 10.0, 12.5, 15.0, 20.0, 20.0]
         max_jerk: [7500.0, 3750.0, 5000.0, 6250.0, 7500.0, 10000.0, 10000.0]
         approach_acceleration: 1.0
+        stop_acceleration: 1.5
+        stop_rotation_acceleration: 6.0
       max_sim90:                        # the FER datasheet, 90 % of the velocity limits
         # Margin for the JTC's velocity overshoot: with realistic sim damping the measured joint
         # velocity reached 1.11x the datasheet limit with max_sim, at most 1.05x with this (22 Nov).
@@ -77,6 +96,8 @@ fer_moveit_motion_server:
         max_acceleration: [15.0, 7.5, 10.0, 12.5, 15.0, 20.0, 20.0]
         max_jerk: [7500.0, 3750.0, 5000.0, 6250.0, 7500.0, 10000.0, 10000.0]
         approach_acceleration: 1.0
+        stop_acceleration: 1.5
+        stop_rotation_acceleration: 6.0
 
     # /motion/follow: posture term. Servo leaves the elbow's swivel (the 7th, spare degree of
     # freedom) free, and over many cycles of a periodic hand it drifts into a singular posture

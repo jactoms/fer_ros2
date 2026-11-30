@@ -50,6 +50,11 @@ public:
   /// this stage's limits; 0 = none known (plain proportional approach).
   virtual double approach_acceleration() const = 0;
 
+  /// \brief TCP deceleration (m/s²) and angular deceleration (rad/s²) stop-safe Follow may assume
+  /// with this stage's limits; 0 = none known (stop-safe off).
+  virtual double stop_acceleration() const = 0;
+  virtual double stop_rotation_acceleration() const = 0;
+
   /// \brief One cycle: move the TCP with \p twist and send the joint command.
   virtual StreamStatus step(const Twist & twist) = 0;
 
