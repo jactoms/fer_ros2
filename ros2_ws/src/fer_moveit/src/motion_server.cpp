@@ -250,9 +250,17 @@ void MotionServer::execute_follow(
     {
       throw MotionError(Outcome::INVALID_GOAL, "target_timeout must be > 0");
     }
-    if (goal->follow_orientation)
+    if (goal->orientation_mode == Follow::Goal::ORIENTATION_CONE)
     {
-      throw MotionError(Outcome::UNSUPPORTED, "follow_orientation: position only for now");
+      throw MotionError(Outcome::UNSUPPORTED, "orientation_mode CONE: not supported yet");
+    }
+    if (
+      goal->orientation_mode != Follow::Goal::ORIENTATION_HOLD &&
+      goal->orientation_mode != Follow::Goal::ORIENTATION_FULL)
+    {
+      throw MotionError(
+        Outcome::INVALID_GOAL, "orientation_mode must be HOLD (0), FULL (1) or CONE (2), got " +
+                                 std::to_string(goal->orientation_mode));
     }
     check_robot_mode();
     auto & stream = streamer();
@@ -315,18 +323,25 @@ void MotionServer::follow(
     throw MotionError(
       Outcome::NOT_FOUND, "target frame '" + goal.target_frame + "' not in TF: " + e.what());
   }
-  // follow_orientation false: the TCP keeps the orientation it has now.
+  // HOLD keeps the TCP orientation of now and the offset in the target frame of now; FULL turns
+  // both as the target turns from now (follow_goal()).
+  const bool full = goal.orientation_mode == Follow::Goal::ORIENTATION_FULL;
+  const OrientationMode mode = full ? OrientationMode::FULL : OrientationMode::HOLD;
+  const Eigen::Matrix3d target_start = to_eigen(target.transform).linear();
   const Eigen::Isometry3d start = lookup(TCP_FRAME);
-  const Eigen::Matrix3d orientation = start.linear();
+  const Eigen::Matrix3d tcp_start = start.linear();
 
-  VelocityEstimator target_velocity(follow_velocity_time_constant_);
+  // Velocity of the goal point (with FULL it also moves as the offset turns) and angular
+  // velocity of the target (= of the goal orientation with FULL), from the target's samples.
+  VelocityEstimator goal_velocity(follow_velocity_time_constant_);
+  AngularVelocityEstimator target_angular_velocity(follow_velocity_time_constant_);
   streamer.start(goal.speed_scaling);
   RCLCPP_INFO(
     node_->get_logger(),
-    "follow: '%s', speed_scaling %.2f (of the joint velocity limits), approach acceleration "
-    "%.2f m/s²%s",
-    goal.target_frame.c_str(), goal.speed_scaling, gains.approach_acceleration,
-    gains.approach_acceleration > 0.0 ? "" : " (off: proportional)");
+    "follow: '%s', orientation %s, speed_scaling %.2f (of the joint velocity limits), approach "
+    "acceleration %.2f m/s²%s",
+    goal.target_frame.c_str(), full ? "FULL" : "HOLD", goal.speed_scaling,
+    gains.approach_acceleration, gains.approach_acceleration > 0.0 ? "" : " (off: proportional)");
   on_started();
   const auto period = rclcpp::Duration::from_seconds(streamer.period());
   auto next = node_->now();
@@ -367,8 +382,14 @@ void MotionServer::follow(
     // the target may run on another clock (the hand simulation does).
     const double stamp = rclcpp::Time(target.header.stamp).seconds();
     const auto now = node_->now();
-    if (stamp == 0.0 || target_velocity.update(stamp, target_pose.translation()))
+    const Eigen::Isometry3d goal_pose =
+      follow_goal(target_pose, target_start, offset, tcp_start, mode);
+    if (stamp == 0.0 || goal_velocity.update(stamp, goal_pose.translation()))
     {
+      if (stamp != 0.0)
+      {
+        target_angular_velocity.update(stamp, target_pose.linear());
+      }
       target_seen = now;
     }
     else if ((now - target_seen).seconds() > goal.target_timeout)
@@ -378,8 +399,6 @@ void MotionServer::follow(
                               std::to_string(goal.target_timeout) + " s");
     }
 
-    Eigen::Isometry3d goal_pose = target_pose * offset;
-    goal_pose.linear() = orientation;
     // Follow only while the goal is in the workspace, away from the arm's singular regions.
     // Outside it, hold the last goal that was inside and wait: sliding along the wall instead
     // could bring the TCP onto the target (a goal above the hand, held at the box top, would
@@ -402,9 +421,12 @@ void MotionServer::follow(
     // sending would otherwise carry the TCP past the last known position until target_timeout.
     const double feedforward =
       inside ? follow_velocity_fade_.weight((now - target_seen).seconds()) : 0.0;
-    const Eigen::Vector3d velocity = feedforward * target_velocity.velocity();
+    const Eigen::Vector3d velocity = feedforward * goal_velocity.velocity();
+    const Eigen::Vector3d angular_velocity =
+      full ? Eigen::Vector3d(feedforward * target_angular_velocity.velocity())
+           : Eigen::Vector3d::Zero();
     const Eigen::Isometry3d tcp = lookup(TCP_FRAME);
-    const auto twist = follow_twist(tcp, command, velocity, gains);
+    const auto twist = follow_twist(tcp, command, velocity, gains, angular_velocity);
     const auto status = streamer.step(twist);
     if (status.code == StreamStatus::Code::INVALID)
     {

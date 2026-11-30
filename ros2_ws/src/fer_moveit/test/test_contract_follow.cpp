@@ -62,6 +62,14 @@ protected:
     return tf_buffer_->lookupTransform("base", child, tf2::TimePointZero).transform.translation.x;
   }
 
+  /// Turn of \p child about z in base (rad), as MovingFrame turns it.
+  double yaw_of(const std::string & child)
+  {
+    const auto q =
+      tf_buffer_->lookupTransform("base", child, tf2::TimePointZero).transform.rotation;
+    return 2.0 * std::atan2(q.z, q.w);
+  }
+
   Follow::Goal follow_goal(const std::string & frame_id = "goal")
   {
     Follow::Goal goal;
@@ -129,9 +137,12 @@ TEST_F(FollowContract, InvalidGoalsAreRejectedBeforeTheArmMoves)
     EXPECT_EQ(result.code, rclcpp_action::ResultCode::ABORTED);
     EXPECT_EQ(result.result->outcome.code, Outcome::INVALID_GOAL);
   }
-  auto orientation = follow_goal();
-  orientation.follow_orientation = true;
-  EXPECT_EQ(run<Follow>(follow_client_, orientation).result->outcome.code, Outcome::UNSUPPORTED);
+  auto unknown_mode = follow_goal();
+  unknown_mode.orientation_mode = 7;
+  EXPECT_EQ(run<Follow>(follow_client_, unknown_mode).result->outcome.code, Outcome::INVALID_GOAL);
+  auto cone = follow_goal();
+  cone.orientation_mode = Follow::Goal::ORIENTATION_CONE;
+  EXPECT_EQ(run<Follow>(follow_client_, cone).result->outcome.code, Outcome::UNSUPPORTED);
   EXPECT_EQ(starts(), 0);
 }
 
@@ -218,6 +229,62 @@ TEST_F(FollowContract, OffsetIsInTheTargetFrameAndTheOrientationIsHeld)
   EXPECT_NEAR(twist(0), 0.2, 1e-6);
   EXPECT_NEAR(twist(1), -0.2, 1e-6);
   EXPECT_NEAR(twist.tail<3>().norm(), 0.0, 1e-6);  // the target is turned, the TCP is not
+
+  follow_client_->async_cancel_goal(handle);
+  ASSERT_TRUE(wait(result));
+  EXPECT_EQ(result.get().result->outcome.code, Outcome::CANCELLED);
+}
+
+TEST_F(FollowContract, HoldIgnoresATurningTarget)
+{
+  // The hand turns about z at 1 rad/s, 10 cm ahead of the still TCP. HOLD takes the offset in
+  // the hand's frame of the goal start, so the goal stays put however far the hand turns: the
+  // command does not change, and nothing angular is commanded. (The old position-only Follow
+  // took the offset in the hand's frame of now: its goal circled the hand, ~0.2 m/s of change
+  // in the command over the 17° turn below.)
+  start_follow();
+  MovingFrame hand(fakes_, frame(fakes_, "hand", 0.4, 0.0, 0.5), 0.0, 1.0);
+  ASSERT_TRUE(wait_until([this] { return can_see("hand"); }));
+  auto goal = follow_goal("hand");
+  goal.speed_scaling = 1.0;
+  goal.offset.position.x = -0.1;  // about onto the TCP (the hand has turned a little already)
+  auto handle = send_follow(goal);
+  auto result = follow_client_->async_get_result(handle);
+  ASSERT_TRUE(streaming(20));
+
+  const auto first = streamer_.load()->last_twist();
+  const double yaw_first = yaw_of("hand");
+  std::this_thread::sleep_for(300ms);
+  const auto later = streamer_.load()->last_twist();
+  EXPECT_GT(yaw_of("hand") - yaw_first, 0.25);  // the hand did turn
+  EXPECT_NEAR((later - first).norm(), 0.0, 1e-6);
+  EXPECT_NEAR(later.tail<3>().norm(), 0.0, 1e-9);
+  EXPECT_LT(later.head<3>().norm(), 0.03);  // only the small start offset, below stall min_speed
+  follow_client_->async_cancel_goal(handle);
+  ASSERT_TRUE(wait(result));
+  EXPECT_EQ(result.get().result->outcome.code, Outcome::CANCELLED);
+}
+
+TEST_F(FollowContract, FullTurnsWithTheTargetWithItsTurnRateFedForward)
+{
+  // The hand at the still TCP, turning about z at 0.5 rad/s: FULL commands the turn rate plus
+  // 2/s times the angle the (fake, still) TCP is behind, about z only; nothing linear.
+  start_follow();
+  MovingFrame hand(fakes_, frame(fakes_, "hand", 0.3, 0.0, 0.5), 0.0, 0.5);
+  ASSERT_TRUE(wait_until([this] { return can_see("hand"); }));
+  auto goal = follow_goal("hand");
+  goal.speed_scaling = 1.0;
+  goal.orientation_mode = Follow::Goal::ORIENTATION_FULL;
+  auto handle = send_follow(goal);
+  auto result = follow_client_->async_get_result(handle);
+  const double yaw_at_start = yaw_of("hand");
+  ASSERT_TRUE(streaming(40));  // >= 0.4 s: the turn-rate estimate has settled (0.05 s low-pass)
+
+  const auto twist = streamer_.load()->last_twist();
+  const double behind = yaw_of("hand") - yaw_at_start;  // the TCP has not turned at all
+  EXPECT_GT(behind, 0.1);
+  EXPECT_NEAR(twist(5) - 2.0 * behind, 0.5, 0.1);
+  EXPECT_NEAR(twist.head<5>().norm(), 0.0, 1e-3);
 
   follow_client_->async_cancel_goal(handle);
   ASSERT_TRUE(wait(result));

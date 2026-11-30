@@ -46,18 +46,42 @@ struct Workspace
   bool contains(const Eigen::Vector3d & point) const;
 };
 
+/// \brief How the TCP orientation follows the target's (Follow.action `orientation_mode`).
+enum class OrientationMode
+{
+  HOLD,  ///< the TCP keeps its start orientation; the target's turning is ignored
+  FULL,  ///< the TCP turns as the target turns from its start orientation
+};
+
+/// \brief TCP goal pose (base frame) for the target pose \p target.
+///
+/// \p target_start and \p tcp_start are the orientations of the target and the TCP at goal
+/// start; \p offset is the TCP position in the target frame (its orientation is not used).
+/// HOLD: position target + target_start * offset, orientation tcp_start. The target's turning
+///       changes nothing: neither the TCP orientation nor where the offset points.
+/// FULL: position target + R * offset, orientation R * target_startᵀ * tcp_start (R the target's
+///       orientation now): the TCP turns as the target has turned since the start, and the
+///       offset turns with it.
+/// Both give the same pose at goal start, so a goal never starts with a turn of the TCP, and
+/// FULL needs no particular target or offset orientation.
+Eigen::Isometry3d follow_goal(
+  const Eigen::Isometry3d & target, const Eigen::Matrix3d & target_start,
+  const Eigen::Isometry3d & offset, const Eigen::Matrix3d & tcp_start, OrientationMode mode);
+
 /// \brief TCP velocity (base frame) that brings \p tcp to \p goal while the goal moves.
 ///
 /// linear  = goal_velocity + approach_speed(|goal - tcp|) * direction to the goal, capped at
 ///           max_speed if > 0 (approach_speed = gain * |goal - tcp| unless
 ///           approach_acceleration > 0);
-/// angular = rotation_gain * (rotation from tcp to goal as axis * angle), capped at
-///           max_rotation_speed if > 0.
-/// The feedforward goal_velocity keeps the TCP up with a moving goal instead of trailing it.
+/// angular = goal_angular_velocity + rotation_gain * (rotation from tcp to goal as
+///           axis * angle), capped at max_rotation_speed if > 0.
+/// The feedforwards goal_velocity and goal_angular_velocity keep the TCP up with a moving and
+/// turning goal instead of trailing it.
 /// \return linear (m/s) then angular (rad/s).
 Eigen::Matrix<double, 6, 1> follow_twist(
   const Eigen::Isometry3d & tcp, const Eigen::Isometry3d & goal,
-  const Eigen::Vector3d & goal_velocity, const FollowGains & gains);
+  const Eigen::Vector3d & goal_velocity, const FollowGains & gains,
+  const Eigen::Vector3d & goal_angular_velocity = Eigen::Vector3d::Zero());
 
 /// \brief Joint velocity that turns the arm towards a rest posture without moving the TCP.
 ///
@@ -97,6 +121,35 @@ private:
   bool has_sample_{false};
   double last_t_{0.0};
   Eigen::Vector3d last_position_{Eigen::Vector3d::Zero()};
+  Eigen::Vector3d velocity_{Eigen::Vector3d::Zero()};
+};
+
+/// \brief Angular velocity (base frame) of a turning frame from its orientation samples.
+///
+/// The rotation between consecutive samples (axis * angle, base frame) divided by their time
+/// difference, smoothed by a first-order low-pass: VelocityEstimator for orientations. Valid
+/// while the frame turns less than 180° between two samples.
+class AngularVelocityEstimator
+{
+public:
+  /// \param time_constant s, of the low-pass; 0 = no smoothing.
+  explicit AngularVelocityEstimator(double time_constant);
+
+  /// \brief Add the sample at time \p t (s).
+  /// \return false, and no change, if \p t is not newer than the last sample.
+  bool update(double t, const Eigen::Matrix3d & orientation);
+
+  /// \brief Current estimate (rad/s); zero until two samples arrived.
+  const Eigen::Vector3d & velocity() const { return velocity_; }
+
+  /// \brief Forget all samples.
+  void reset();
+
+private:
+  double time_constant_;
+  bool has_sample_{false};
+  double last_t_{0.0};
+  Eigen::Matrix3d last_orientation_{Eigen::Matrix3d::Identity()};
   Eigen::Vector3d velocity_{Eigen::Vector3d::Zero()};
 };
 

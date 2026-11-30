@@ -187,8 +187,9 @@ MuJoCo.
 | Field | Default | Meaning |
 |---|---|---|
 | `target_frame` | – | TF frame to follow, read again every cycle |
-| `offset` | identity | TCP position in `target_frame` (e.g. z 0.1 = 10 cm above the hand); its orientation is ignored for now |
-| `follow_orientation` | false | true → `UNSUPPORTED` (position only for now); the TCP keeps the orientation it had at goal start |
+| `offset` | identity | TCP position in `target_frame` (e.g. z 0.1 = 10 cm above the hand); its orientation is not used |
+| `orientation_mode` | `ORIENTATION_HOLD` (0) | `HOLD`: the TCP keeps its goal-start orientation and the target's turning is ignored, also for the offset (taken in the target's goal-start frame). `FULL` (1): the TCP turns as the target turns from its goal-start orientation, and the offset turns with it. `CONE` (2) → `UNSUPPORTED` (not yet); other values → `INVALID_GOAL` |
+| `cone_angle` | 0 | rad, for `CONE` only |
 | `speed_scaling` | 1.0 | (0, 1]; fraction of the shaping profile's joint velocity limits for this goal (acceleration and jerk unchanged), as for planned moves. Below 1 the whole arm is slower and the TCP can fall behind a moving hand. Ignored (warning) with profile `off` |
 | `target_timeout` | 0.5 s | target not updated this long → `NOT_FOUND` |
 
@@ -198,17 +199,25 @@ MuJoCo.
 
 1. Look up the target in `base`. Its own stamps decide whether a sample is new (the target may
    run on another clock); stamp 0 = a static frame, always current.
-2. Goal = target × offset, with the start orientation. **Workspace:** goal outside the box
+2. Goal (`core/follow_law` `follow_goal()`, R0 / Q0 the target / TCP orientation at goal start,
+   R the target's now): `HOLD` position target + R0 · offset, orientation Q0; `FULL` position
+   target + R · offset, orientation R · R0ᵀ · Q0. Both are the same pose at goal start, so the
+   TCP never turns at goal start, and `FULL` needs no particular hand or offset orientation.
+   **Workspace:** goal outside the box
    `follow_workspace_min/max` (away from the arm's singular regions) → the TCP holds the last
    goal that was inside ("goal outside the workspace, holding") and follows again once it is
    back inside.
-3. TCP velocity v = v_target + `follow_gain` × (goal − TCP) (`core/follow_law`), capped at
+3. TCP velocity v = v_goal + `follow_gain` × (goal − TCP) (`core/follow_law`), capped at
    `follow_max_speed` only if that is set (> 0; default no cap: the joint limits of the shaping
    profile limit the motion). With an approach acceleration a > 0 (`follow_approach_acceleration`,
    by default the profile's `approach_acceleration`) the correction is brake-aware: gain × d near the goal, √(2a(d − d0/2)) beyond d0 = a / gain², so the TCP
    never approaches faster than it can brake from before the goal (no overshoot with
-   acceleration-limited profiles). The target velocity v_target (finite difference,
-   low-pass `follow_velocity_time_constant`) is fed forward only while the target is fresh:
+   acceleration-limited profiles). Angular velocity ω = ω_goal + `follow_rotation_gain` ×
+   (rotation TCP → goal, axis × angle), capped at `follow_max_rotation_speed` only if set. The
+   goal-point velocity v_goal (finite difference of the goal position, low-pass
+   `follow_velocity_time_constant`; with `FULL` it includes the turning offset) and, with `FULL`,
+   the target's angular velocity ω_goal (same estimate on its orientation) are fed forward only
+   while the target is fresh:
    in full for `follow_velocity_hold`, then faded to 0 over `follow_velocity_fade`. A tracker
    that stops sending does not carry the TCP on.
 4. Servo: twist → joint step, with its collision check and singularity slow-down / stop
@@ -239,8 +248,8 @@ shaping limits; if it does not come to rest within `rest_timeout`: `EXECUTION_FA
 | Outcome | When |
 |---|---|
 | `CANCELLED` | the normal end: cancelled by the client, or replaced by a newer goal on any `/motion/*` action |
-| `INVALID_GOAL` | `speed_scaling` outside (0, 1], empty `target_frame`, `target_timeout` ≤ 0 |
-| `UNSUPPORTED` | `follow_orientation` true; `hardware:=mock` (no effort controller, no streamer) |
+| `INVALID_GOAL` | `speed_scaling` outside (0, 1], empty `target_frame`, `target_timeout` ≤ 0, unknown `orientation_mode` |
+| `UNSUPPORTED` | `orientation_mode` `CONE` (not yet); `hardware:=mock` (no effort controller, no streamer) |
 | `NOT_FOUND` | target frame not in TF at the start, lost, or not updated for `target_timeout` |
 | `UNREACHABLE` | **halt watchdog:** Servo reports a halt (collision, singularity, joint bound) for `follow_halt_timeout`; **stall watchdog:** over `follow_stall_window`, the TCP moves along the commanded direction at less than `follow_stall_ratio` of the commanded speed for `follow_stall_timeout` (Servo can slow down towards a singularity without ever reporting a halt). Commands below `follow_stall_min_speed` are not judged |
 | `EXECUTION_FAILED` | Servo returned an invalid state; nobody listens on the controller topic (within 2 s); the arm did not come to rest |
@@ -310,7 +319,7 @@ Follow (`/motion/follow`):
 | Parameter | Default | Meaning |
 |---|---|---|
 | `follow_gain`, `follow_max_speed` | 2.0 1/s, 0 | TCP velocity = feedforward + gain × error; optional TCP speed cap in m/s, 0 = no cap (was 0.25 until 29 Nov) |
-| `follow_rotation_gain`, `follow_max_rotation_speed` | 2.0 1/s, 0 | the same for the orientation (holds the start orientation); cap in rad/s, 0 = no cap (was 0.5) |
+| `follow_rotation_gain`, `follow_max_rotation_speed` | 2.0 1/s, 0 | the same for the orientation (towards the goal orientation of `orientation_mode`); cap in rad/s, 0 = no cap (was 0.5) |
 | `follow_approach_acceleration` | −1 | brake-aware approach: correction ≤ √(2a·d). < 0 = the active profile's `approach_acceleration`; 0 = off (plain proportional); > 0 = this value for every profile |
 | `follow_velocity_time_constant` | 0.05 s | low-pass of the target velocity estimate |
 | `follow_velocity_hold`, `follow_velocity_fade` | 0.05 s, 0.05 s | feedforward in full while the newest target sample is this old, then faded to 0 |

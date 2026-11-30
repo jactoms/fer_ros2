@@ -52,9 +52,28 @@ double approach_speed(double distance, const FollowGains & gains)
   return distance <= d0 ? gains.gain * distance : std::sqrt(2.0 * a * (distance - 0.5 * d0));
 }
 
+Eigen::Isometry3d follow_goal(
+  const Eigen::Isometry3d & target, const Eigen::Matrix3d & target_start,
+  const Eigen::Isometry3d & offset, const Eigen::Matrix3d & tcp_start, OrientationMode mode)
+{
+  Eigen::Isometry3d goal = Eigen::Isometry3d::Identity();
+  if (mode == OrientationMode::FULL)
+  {
+    goal.translation() = target.translation() + target.linear() * offset.translation();
+    goal.linear() = target.linear() * target_start.transpose() * tcp_start;
+  }
+  else
+  {
+    goal.translation() = target.translation() + target_start * offset.translation();
+    goal.linear() = tcp_start;
+  }
+  return goal;
+}
+
 Eigen::Matrix<double, 6, 1> follow_twist(
   const Eigen::Isometry3d & tcp, const Eigen::Isometry3d & goal,
-  const Eigen::Vector3d & goal_velocity, const FollowGains & gains)
+  const Eigen::Vector3d & goal_velocity, const FollowGains & gains,
+  const Eigen::Vector3d & goal_angular_velocity)
 {
   const Eigen::Vector3d offset = goal.translation() - tcp.translation();
   const double distance = offset.norm();
@@ -65,7 +84,8 @@ Eigen::Matrix<double, 6, 1> follow_twist(
 
   // Rotation that turns the TCP orientation into the goal orientation, in the base frame.
   const Eigen::AngleAxisd error(goal.rotation() * tcp.rotation().transpose());
-  const Eigen::Vector3d angular = gains.rotation_gain * error.angle() * error.axis();
+  const Eigen::Vector3d angular =
+    goal_angular_velocity + gains.rotation_gain * error.angle() * error.axis();
 
   Eigen::Matrix<double, 6, 1> twist;
   twist << capped(linear, gains.max_speed), capped(angular, gains.max_rotation_speed);
@@ -113,6 +133,38 @@ bool VelocityEstimator::update(double t, const Eigen::Vector3d & position)
 }
 
 void VelocityEstimator::reset()
+{
+  has_sample_ = false;
+  velocity_.setZero();
+}
+
+AngularVelocityEstimator::AngularVelocityEstimator(double time_constant)
+: time_constant_(time_constant)
+{
+}
+
+bool AngularVelocityEstimator::update(double t, const Eigen::Matrix3d & orientation)
+{
+  if (has_sample_ && t <= last_t_)
+  {
+    return false;
+  }
+  if (has_sample_)
+  {
+    const double dt = t - last_t_;
+    // Rotation from the last sample to this one, in the base frame.
+    const Eigen::AngleAxisd turn(orientation * last_orientation_.transpose());
+    const Eigen::Vector3d raw = turn.angle() * turn.axis() / dt;
+    const double alpha = dt / (time_constant_ + dt);
+    velocity_ += alpha * (raw - velocity_);
+  }
+  has_sample_ = true;
+  last_t_ = t;
+  last_orientation_ = orientation;
+  return true;
+}
+
+void AngularVelocityEstimator::reset()
 {
   has_sample_ = false;
   velocity_.setZero();

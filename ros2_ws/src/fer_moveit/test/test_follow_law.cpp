@@ -204,6 +204,138 @@ TEST(Workspace, RejectsABoxThatIsNotOne)
   EXPECT_THROW(Workspace::from({0.0, 0.0, 0.5}, {1.0, 1.0, 0.5}), std::invalid_argument);
 }
 
+namespace
+{
+
+Eigen::Matrix3d turn(double angle, const Eigen::Vector3d & axis)
+{
+  return Eigen::AngleAxisd(angle, axis.normalized()).toRotationMatrix();
+}
+
+/// Angle (rad) between two orientations.
+double angle_between(const Eigen::Matrix3d & a, const Eigen::Matrix3d & b)
+{
+  return Eigen::AngleAxisd(a * b.transpose()).angle();
+}
+
+}  // namespace
+
+TEST(FollowGoal, BothModesGiveTheSamePoseAtGoalStart)
+{
+  // Hand turned 90° about z at goal start, TCP pointing down: no turn of the TCP at the start in
+  // either mode, and the offset is taken in the hand's frame of that moment.
+  Eigen::Isometry3d hand = at(0.4, 0.0, 0.3);
+  hand.linear() = turn(M_PI / 2.0, Eigen::Vector3d::UnitZ());
+  const Eigen::Matrix3d tcp_start = turn(M_PI, Eigen::Vector3d::UnitX());
+  const Eigen::Isometry3d offset = at(0.1, 0.0, 0.1);
+  for (const auto mode : {OrientationMode::HOLD, OrientationMode::FULL})
+  {
+    const auto goal = follow_goal(hand, hand.linear(), offset, tcp_start, mode);
+    EXPECT_TRUE(goal.translation().isApprox(Eigen::Vector3d(0.4, 0.1, 0.4), 1e-12));
+    EXPECT_NEAR(angle_between(goal.linear(), tcp_start), 0.0, 1e-12);
+  }
+}
+
+TEST(FollowGoal, HoldIgnoresTheTurningForTheOrientationAndTheOffset)
+{
+  // The hand turns 60° about its forearm (x) after the start: the goal does not move or turn.
+  const Eigen::Isometry3d start = at(0.4, 0.0, 0.3);
+  Eigen::Isometry3d hand = start;
+  hand.linear() = turn(M_PI / 3.0, Eigen::Vector3d::UnitX());
+  const Eigen::Matrix3d tcp_start = turn(M_PI, Eigen::Vector3d::UnitX());
+  const Eigen::Isometry3d offset = at(0.0, 0.0, 0.1);  // 10 cm above
+  const auto goal = follow_goal(hand, start.linear(), offset, tcp_start, OrientationMode::HOLD);
+  EXPECT_TRUE(goal.translation().isApprox(Eigen::Vector3d(0.4, 0.0, 0.4), 1e-12));
+  EXPECT_NEAR(angle_between(goal.linear(), tcp_start), 0.0, 1e-12);
+
+  // It still follows the position: the hand moves 5 cm in y.
+  hand.translation().y() = 0.05;
+  EXPECT_TRUE(follow_goal(hand, start.linear(), offset, tcp_start, OrientationMode::HOLD)
+                .translation()
+                .isApprox(Eigen::Vector3d(0.4, 0.05, 0.4), 1e-12));
+}
+
+TEST(FollowGoal, FullTurnsTheTcpAndTheOffsetAsTheHandTurns)
+{
+  // The hand turns 90° about x after the start: the TCP turns 90° about x as well (in the base
+  // frame), and the offset 10 cm "above" the hand now points along -y.
+  const Eigen::Isometry3d start = at(0.4, 0.0, 0.3);
+  Eigen::Isometry3d hand = start;
+  const Eigen::Matrix3d turned = turn(M_PI / 2.0, Eigen::Vector3d::UnitX());
+  hand.linear() = turned;
+  const Eigen::Matrix3d tcp_start = turn(M_PI, Eigen::Vector3d::UnitX());
+  const Eigen::Isometry3d offset = at(0.0, 0.0, 0.1);
+  const auto goal = follow_goal(hand, start.linear(), offset, tcp_start, OrientationMode::FULL);
+  EXPECT_TRUE(goal.translation().isApprox(Eigen::Vector3d(0.4, -0.1, 0.3), 1e-12));
+  EXPECT_NEAR(angle_between(goal.linear(), turned * tcp_start), 0.0, 1e-12);
+  EXPECT_NEAR(angle_between(goal.linear(), tcp_start), M_PI / 2.0, 1e-12);
+}
+
+TEST(FollowGoal, FullFollowsTheTurnFromAnyStartOrientationOfTheHand)
+{
+  // Only the hand's turn since the start counts, not its absolute orientation: a hand that
+  // starts turned 40° about y and then turns 30° about z turns the TCP 30° about z.
+  const Eigen::Matrix3d hand_start = turn(0.7, Eigen::Vector3d::UnitY());
+  Eigen::Isometry3d hand = at(0.4, 0.0, 0.3);
+  const Eigen::Matrix3d delta = turn(M_PI / 6.0, Eigen::Vector3d::UnitZ());
+  hand.linear() = delta * hand_start;
+  const Eigen::Matrix3d tcp_start = turn(M_PI, Eigen::Vector3d::UnitX());
+  const auto goal =
+    follow_goal(hand, hand_start, Eigen::Isometry3d::Identity(), tcp_start, OrientationMode::FULL);
+  EXPECT_NEAR(angle_between(goal.linear(), delta * tcp_start), 0.0, 1e-12);
+}
+
+TEST(FollowLaw, AngularFeedforwardKeepsUpWithATurningGoal)
+{
+  // On the goal orientation, turning at 0.5 rad/s about z: the command is the feedforward alone.
+  const auto twist = follow_twist(
+    at(0.4, 0, 0.5), at(0.4, 0, 0.5), Eigen::Vector3d::Zero(), {}, Eigen::Vector3d(0, 0, 0.5));
+  EXPECT_NEAR(twist(5), 0.5, 1e-12);
+  EXPECT_NEAR(twist.head<5>().norm(), 0.0, 1e-12);
+
+  // 0.1 rad behind about z: 0.5 + 2/s * 0.1 rad.
+  Eigen::Isometry3d goal = at(0.4, 0, 0.5);
+  goal.linear() = turn(0.1, Eigen::Vector3d::UnitZ());
+  const auto behind =
+    follow_twist(at(0.4, 0, 0.5), goal, Eigen::Vector3d::Zero(), {}, Eigen::Vector3d(0, 0, 0.5));
+  EXPECT_NEAR(behind(5), 0.7, 1e-12);
+}
+
+TEST(AngularVelocityEstimator, ZeroUntilTwoSamples)
+{
+  AngularVelocityEstimator estimator(0.0);
+  EXPECT_TRUE(estimator.update(0.0, turn(0.3, Eigen::Vector3d::UnitX())));
+  EXPECT_NEAR(estimator.velocity().norm(), 0.0, 1e-12);
+}
+
+TEST(AngularVelocityEstimator, FindsAConstantTurnRateAboutAnyAxis)
+{
+  // 1 s at 100 Hz turning at 1.5 rad/s about (1, 1, 0), from a turned start orientation: the
+  // angular velocity is in the base frame.
+  AngularVelocityEstimator estimator(0.05);
+  const Eigen::Vector3d axis = Eigen::Vector3d(1, 1, 0).normalized();
+  const Eigen::Matrix3d start = turn(0.8, Eigen::Vector3d::UnitZ());
+  for (int i = 0; i <= 100; ++i)
+  {
+    const double t = 0.01 * i;
+    estimator.update(t, turn(1.5 * t, axis) * start);
+  }
+  EXPECT_TRUE(estimator.velocity().isApprox(1.5 * axis, 1e-6));
+}
+
+TEST(AngularVelocityEstimator, IgnoresSamplesThatAreNotNewerAndResets)
+{
+  AngularVelocityEstimator estimator(0.0);
+  estimator.update(1.0, Eigen::Matrix3d::Identity());
+  estimator.update(1.1, turn(0.02, Eigen::Vector3d::UnitY()));
+  EXPECT_FALSE(estimator.update(1.1, turn(2.0, Eigen::Vector3d::UnitX())));  // same stamp
+  EXPECT_FALSE(estimator.update(1.0, turn(2.0, Eigen::Vector3d::UnitX())));  // older
+  EXPECT_TRUE(estimator.velocity().isApprox(Eigen::Vector3d(0, 0.2, 0), 1e-9));
+  estimator.reset();
+  EXPECT_NEAR(estimator.velocity().norm(), 0.0, 1e-12);
+  EXPECT_TRUE(estimator.update(0.0, Eigen::Matrix3d::Identity()));  // old stamps fine again
+}
+
 TEST(VelocityEstimator, ZeroUntilTwoSamples)
 {
   VelocityEstimator estimator(0.0);

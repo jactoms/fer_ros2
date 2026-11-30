@@ -59,7 +59,8 @@ Servers reject what the message types cannot exclude:
 | gripper width in [0, 0.08] m | gripper server | `INVALID_GOAL` |
 | pose frame unknown to TF | motion backend, grasp planner (place target) | `INVALID_GOAL` |
 | `Follow`: `target_timeout` not > 0 | motion backend | `INVALID_GOAL` |
-| `Follow`: `follow_orientation` true (position only for now) | motion backend | `UNSUPPORTED` |
+| `Follow`: `orientation_mode` not one of `ORIENTATION_HOLD`, `ORIENTATION_FULL`, `ORIENTATION_CONE` | motion backend | `INVALID_GOAL` |
+| `Follow`: `orientation_mode` `ORIENTATION_CONE` (not supported yet) | motion backend | `UNSUPPORTED` |
 | unknown object id | motion backend, gripper server, world model, grasp planner | `NOT_FOUND` |
 | `Grasp` on a non-FREE object, `Release` on a non-GRASPED object, `RefineObject` on a GRASPED object, `GetGraspCandidates` on a non-FREE or fixed object, `GetPlaceCandidates` on a non-GRASPED object | gripper server, world model, grasp planner | `INVALID_STATE` |
 
@@ -99,8 +100,12 @@ Every implementation of an interface passes the contract test of its server pack
   at a singularity, a joint limit or a collision), either stopped or much slower than
   commanded, for the backend's timeouts, the arm stops and the goal ends `UNREACHABLE`; a
   planned move (`MoveToJoints`) can free it. `speed_scaling` defaults to 1.0 here, not 0.3
-  as for the planned moves: it scales the backend's follow speed cap, and a lower cap leaves
-  the TCP behind a moving hand.
+  as for the planned moves: it is the fraction of the joints' velocity limits, and a lower
+  value leaves the TCP behind a moving hand. `orientation_mode`: `ORIENTATION_HOLD` (default)
+  keeps the TCP orientation of the goal start and ignores the target's turning, also for the
+  offset; `ORIENTATION_FULL` turns the TCP, and the offset, as the target turns from its
+  goal-start orientation. Both start from the same pose, so the arm does not turn at goal
+  start.
 - **Motion outcomes:** the world model or the planner not answering → `TIMEOUT`; a failed
   execution (e.g. an inactive controller) → `EXECUTION_FAILED`; the arm in reflex or user
   stop → `ROBOT_ERROR`.

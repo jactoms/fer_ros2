@@ -408,13 +408,14 @@ inline geometry_msgs::msg::TransformStamped frame(
 }
 
 /// A frame republished at 100 Hz with fresh stamps, like a tracker; freeze() stops it.
-/// With \p velocity_x (m/s) it moves along x from where \p transform puts it.
+/// With \p velocity_x (m/s) it moves along x from where \p transform puts it; with \p yaw_rate
+/// (rad/s) it turns about z from no turn (the yaw of \p transform is replaced).
 class MovingFrame
 {
 public:
   MovingFrame(
     const rclcpp::Node::SharedPtr & node, geometry_msgs::msg::TransformStamped transform,
-    double velocity_x = 0.0)
+    double velocity_x = 0.0, double yaw_rate = 0.0)
   : transform_(std::move(transform)),
     broadcaster_(std::make_shared<tf2_ros::TransformBroadcaster>(node))
   {
@@ -422,10 +423,16 @@ public:
     const rclcpp::Time t0 = node->now();
     timer_ = node->create_wall_timer(
       std::chrono::milliseconds(10),
-      [this, node, x0, t0, velocity_x]
+      [this, node, x0, t0, velocity_x, yaw_rate]
       {
         transform_.header.stamp = node->now();
-        transform_.transform.translation.x = x0 + velocity_x * (node->now() - t0).seconds();
+        const double t = (rclcpp::Time(transform_.header.stamp) - t0).seconds();
+        transform_.transform.translation.x = x0 + velocity_x * t;
+        if (yaw_rate != 0.0)
+        {
+          transform_.transform.rotation.z = std::sin(0.5 * yaw_rate * t);
+          transform_.transform.rotation.w = std::cos(0.5 * yaw_rate * t);
+        }
         broadcaster_->sendTransform(transform_);
       });
   }

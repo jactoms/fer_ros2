@@ -3,8 +3,17 @@
 # cancelled. The target is read from TF again in every control cycle.
 
 string target_frame                 # TF frame to follow, e.g. "hand"
-geometry_msgs/Pose offset           # TCP pose in target_frame; identity: TCP at the frame origin
-bool follow_orientation false       # false: TCP orientation stays as at goal start
+geometry_msgs/Pose offset           # TCP position in target_frame (see orientation_mode);
+                                    # identity: TCP at the frame origin
+# How the TCP orientation follows the target's (the offset's orientation is not used):
+uint8 ORIENTATION_HOLD=0            # TCP keeps its goal-start orientation; the target's turning
+                                    # is ignored, also for the offset position (taken in the
+                                    # target's goal-start frame)
+uint8 ORIENTATION_FULL=1            # TCP turns as the target turns from its goal-start
+                                    # orientation; the offset turns with the target
+uint8 ORIENTATION_CONE=2            # FULL beyond cone_angle, HOLD within it; not supported yet
+uint8 orientation_mode 0            # one of ORIENTATION_*
+float64 cone_angle 0.0              # rad, ORIENTATION_CONE only
 float64 speed_scaling 1.0           # (0, 1]; fraction of the joints' velocity limits the arm
                                     # may use (as for planned moves). Lower values slow the
                                     # whole arm and can leave the TCP behind a moving hand.
