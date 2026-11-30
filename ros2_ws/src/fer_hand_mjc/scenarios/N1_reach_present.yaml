@@ -6,18 +6,26 @@ purpose: baseline handover; task duration, Hoffman idle times, reaction time
 region: default
 rest: {region: rest}
 phases:
-  - wait: {onset: {uniform: [0.2, 0.4]}}          # B6, literature: receiver starts 0.2-0.4 s
-                                                  # after the giver (Shibata 1995 [X])
+  - wait: {onset: {uniform: [0.2, 0.4]}}          # B6, swept: the receiver starts during the
+                                                  # giver's transport (Kopnarski 2023, qualitative);
+                                                  # reaction 0.43 +- 0.19 s (Nemlekar 2018). Shibata
+                                                  # 1995's number not confirmed [U]
   - reach:
       to: {region: transfer}
-      duration: {uniform: [0.8, 1.4]}             # B1, swept until the dataset fit (S10);
-                                                  # handover reaches are slower than solo
-                                                  # reaches (Kopnarski 2023): ~0.55-1.0 m/s peak
-      peak_at: {uniform: [0.40, 0.50]}            # B2, literature: peak slightly before the
-                                                  # middle (Shibata 1995 [X]; Nagasaki 1989)
+      duration: {uniform: [0.8, 1.4]}             # B1, swept until the dataset fit (S10): peak
+                                                  # ~0.5-1.05 m/s from the swept distance and
+                                                  # duration; Kupcsik 2018 tested 0.1-1 m/s. Giver
+                                                  # transport in handovers is more careful, with
+                                                  # lower peak velocity (Kopnarski 2023, citing
+                                                  # Becchio 2008); no receiver data
+      peak_at: {uniform: [0.40, 0.50]}            # B2, literature: slower movements peak before
+                                                  # the middle (Nagasaki 1989); Shibata 1995 shows
+                                                  # it for the giver, not the receiver
       scatter: 0.01                               # B5, swept: end-point sd = 0.01 s * peak
                                                   # speed (law: Harris & Wolpert 1998)
       correct: true                               # B4, literature: corrective sub-movement
-                                                  # (Meyer et al. 1988; Lee et al. 1997)
+                                                  # (Meyer et al. 1988), starting 0.25 s before the
+                                                  # main one ends (Lee et al. 1997, verified)
   - present: {duration: 8.0}                      # until the release signal (S7); fixed hold now
-  - withdraw: {duration: {uniform: [0.6, 1.0]}}   # swept
+  - withdraw: {duration: {uniform: [0.6, 1.0]}}   # swept; not modelled from data: the fastest
+                                                  # part of the scenario, after the handover

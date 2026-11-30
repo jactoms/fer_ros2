@@ -10,8 +10,10 @@ B4 correction + B5      scatter_error + add_reach(correct=True): the reach aims 
                         (Meyer et al. 1988), overlapping as in Lee et al. 1997
 B7 drift                add_drift: chain of small overlapping units (turn=True: of the
                         orientation)
-O  turn                 add_reach(rotation=...): the hand turns during the reach; add_turn: a
-                        turn while presenting (same minimum-jerk unit, rotation only)
+O  turn                 add_reach(rotation=...): the hand turns during the reach (transport and
+                        hand orientation are coupled: Desmurget et al. 1996); add_turn: a turn
+                        while presenting (same minimum-jerk unit, rotation only; an
+                        approximation for rotations, Salmond et al. 2017)
 S  jump                 add_jump: non-physical step (stress scenarios only), of the position
                         and/or the orientation
 """
@@ -24,8 +26,12 @@ from fer_hand_mjc.scenario.timeline import Timeline
 from fer_hand_mjc.scenario.units import Unit, warp_for_peak
 import numpy as np
 
-# Lee et al. 1997 [X: automatic full-text extraction, check in the PDF]: sub-movements follow each
-# other at ~2.5 Hz (one every ~0.4 s), each starting ~0.25 s before the previous one ends.
+# Lee et al. 1997 (full text, Table 1 and Discussion; 6 subjects, 2862 sub-movements): "the onset
+# of a submovement preceded the offset of the preceding submovement by 0.25 s" (inter-submovement
+# interval -0.252 +- 0.168 s); sub-movement frequency 2.49 +- 0.60 Hz; duration 0.561 +- 0.205 s.
+# CORRECTION_DURATION = 0.65 s lies within one SD of the measured 0.56 s and is kept, so every
+# scenario draws the same motion as before. Lee measured the interception of slowly moving
+# targets: using it for the end correction of a static reach is an analogy.
 CORRECTION_LEAD = 0.25
 CORRECTION_DURATION = 0.4 + CORRECTION_LEAD
 
@@ -113,10 +119,15 @@ def add_drift(tl: Timeline, rng: np.random.Generator, start: float, duration: fl
 
 
 def add_turn(tl: Timeline, start: float, rotation: Sequence[float], duration: float,
-             peak_at: float = 0.5) -> Unit:
-    """Minimum-jerk turn of the hand by rotation (rad, world frame), the position kept."""
+             peak_at: float = 0.5, label: str = 'turn') -> Unit:
+    """
+    Minimum-jerk turn of the hand by rotation (rad, world frame), the position kept.
+
+    The minimum-jerk shape is an approximation for rotations: its evidence is for hand position
+    (Flash & Hogan 1985); wrist rotations are measurably less smooth (Salmond et al. 2017).
+    """
     warp = 0.0 if abs(peak_at - 0.5) < 1e-12 else warp_for_peak(peak_at)
-    return tl.add(Unit(start, duration, np.zeros(3), warp=warp, label='turn',
+    return tl.add(Unit(start, duration, np.zeros(3), warp=warp, label=label,
                        rotation=np.asarray(rotation, float)))
 
 

@@ -1,8 +1,10 @@
 """Unit tests of the hand's orientation: rotation maths, turning units, scenarios, replay."""
+import dataclasses
 import math
 
 from fer_hand_mjc.motions import HandMotion
-from fer_hand_mjc.scenario.loader import resolve
+from fer_hand_mjc.scenario.loader import load_regions, resolve, scenario_dir
+from fer_hand_mjc.scenario.region import Region
 from fer_hand_mjc.scenario.replay import Replay, write_replay
 from fer_hand_mjc.scenario.rotation import (angle_between, matrix_from_quat, quat_conjugate,
                                             quat_from_rotvec, quat_multiply, rotvec_from_quat,
@@ -11,6 +13,7 @@ from fer_hand_mjc.scenario.timeline import Timeline
 from fer_hand_mjc.scenario.units import Unit
 import numpy as np
 import pytest
+import yaml
 
 REST = (0.80, 0.0, 0.15)
 IDENTITY = np.array([0.0, 0.0, 0.0, 1.0])
@@ -201,3 +204,56 @@ def test_sine_motion_turns_in_phase_with_its_position():
         pytest.approx(0.0, abs=1e-12)  # a quarter period: the full amplitude
     assert HandMotion('static').orientation(3.0) == pytest.approx(IDENTITY)
     assert HandMotion('sine').orientation(1.0) == pytest.approx(IDENTITY)  # default: no turn
+
+
+@pytest.mark.parametrize('seed', range(40))
+def test_n4_stays_within_the_functional_range(seed):
+    # Literature check 30 Nov: the N4 turns added up to 91 deg about the forearm and turned at up
+    # to 4.3 rad/s. The region check now bounds them: forearm +-50 deg (Morrey 1981), wrist
+    # +-40 deg (Ryu 1991), vertical +-30 deg, turning speed 3.5 rad/s.
+    src = resolve('N4_present_turn', seed).source()
+    for t in np.arange(0.0, src.end_time + 0.01, 0.005):
+        s = src.sample(t)
+        x, y, z = np.abs(rotvec_from_quat(s.orientation))
+        assert x <= 0.87 + 1e-9 and y <= 0.70 + 1e-9 and z <= 0.52 + 1e-9
+        assert np.linalg.norm(s.angular_velocity) <= 3.5 + 1e-9
+
+
+def test_withdraw_turns_back_at_an_everyday_pace():
+    # A 0.8 rad turn undone within a 0.4 s withdraw would peak at 1.875 * 0.8 / 0.4 = 3.75 rad/s;
+    # the turn back gets its own unit of 1.875 * 0.8 / 2.5 = 0.6 s instead.
+    at = [0.45, 0.0, 0.30]
+    spec = {'name': 'turn_back', 'class': 'N', 'purpose': 'test', 'rest': at,
+            'phases': [{'turn': {'rotation': [0.8, 0.0, 0.0], 'duration': 1.0}},
+                       {'present': {'duration': 0.5}},
+                       {'withdraw': {'to': [0.47, 0.0, 0.30], 'duration': 0.4}}]}
+    r = resolve(spec, 0)
+    src = r.source()
+    w = next(e for e in r.events if e['data'].get('name') == 'withdraw')
+    assert w['data']['turn_duration'] == pytest.approx(0.6)
+    peak = max(np.linalg.norm(src.sample(t).angular_velocity)
+               for t in np.linspace(w['t'], w['t'] + 0.6, 601))
+    assert peak == pytest.approx(2.5, rel=1e-3)
+    assert src.sample(w['t'] + 0.4).position == pytest.approx([0.47, 0.0, 0.30])
+    assert angle_between(src.sample(w['t'] + 0.6).orientation, IDENTITY) == \
+        pytest.approx(0.0, abs=1e-9)
+    assert src.end_time == pytest.approx(w['t'] + 0.6)
+
+
+def test_region_bounds_the_turn_of_physical_motion_only():
+    region = dataclasses.replace(load_regions()['default'], max_turn=np.array([0.3, 0.3, 0.3]))
+    tl = Timeline([0.45, 0.0, 0.30])
+    tl.add(Unit(0.0, 1.0, np.zeros(3), rotation=[0.5, 0.0, 0.0]))
+    assert any('max_turn' in v for v in region.violations(tl, [], physical=True))
+    assert not any('max_turn' in v for v in region.violations(tl, [], physical=False))
+    small = Timeline([0.45, 0.0, 0.30])
+    small.add(Unit(0.0, 1.0, np.zeros(3), rotation=[0.2, 0.0, 0.0]))
+    assert region.violations(small, [], physical=True) == []
+
+
+def test_invalid_turn_bound_rejected():
+    spec = dict(yaml.safe_load(open(scenario_dir() / 'regions.yaml'))['default'])
+    for bad in ([0.5, 0.5], [0.5, -0.1, 0.5], [0.5, math.nan, 0.5]):
+        spec['max_turn'] = bad
+        with pytest.raises(ValueError):
+            Region.from_spec('bad', spec)

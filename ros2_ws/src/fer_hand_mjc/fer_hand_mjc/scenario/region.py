@@ -11,13 +11,17 @@ identity transform. A region (regions.yaml) has:
   z_min           lowest allowed hand height
   max_speed       sanity limit for physical (human-like) motion, m/s
   max_angular_speed  the same for turning, rad/s (optional, default no limit)
+  max_turn        bound on the hand's turn from the rest orientation, rad, one value per world
+                  axis [x forearm, y wrist flexion/extension, z vertical], on the components of
+                  the rotation vector (physical motion only; optional, default no bound)
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 import math
-from typing import List, Mapping, Sequence, Tuple
+from typing import List, Mapping, Optional, Sequence, Tuple
 
+from fer_hand_mjc.scenario.rotation import rotvec_from_quat
 import numpy as np
 
 
@@ -64,6 +68,7 @@ class Region:
     z_min: float
     max_speed: float
     max_angular_speed: float = math.inf
+    max_turn: Optional[np.ndarray] = None
 
     @staticmethod
     def from_spec(name: str, spec: Mapping) -> 'Region':
@@ -81,7 +86,17 @@ class Region:
             z_min=float(spec['z_min']),
             max_speed=float(spec['max_speed']),
             max_angular_speed=float(spec.get('max_angular_speed', math.inf)),
+            max_turn=Region._turn_bound(spec.get('max_turn'), name),
         )
+
+    @staticmethod
+    def _turn_bound(value, name: str) -> Optional[np.ndarray]:
+        if value is None:
+            return None
+        bound = np.asarray(value, float)
+        if bound.shape != (3,) or not np.all(np.isfinite(bound)) or np.any(bound <= 0.0):
+            raise ValueError(f'{name}.max_turn needs 3 values > 0 (rad)')
+        return bound
 
     def boxes(self):
         """Named boxes for {region: <name>} specs."""
@@ -94,9 +109,9 @@ class Region:
 
         present: time intervals in which the hand presents; there, the gripper goal (hand +
         gripper_offset) must lie in follow_box. Always: keep-out, z_min; for physical motion
-        also max_speed and max_angular_speed. Returns one message per kind of violation (empty:
-        all fine). gripper_offset is taken in the world frame, as Follow's HOLD mode does for a
-        hand that starts at the rest orientation.
+        also max_speed, max_angular_speed and max_turn. Returns one message per kind of
+        violation (empty: all fine). gripper_offset is taken in the world frame, as Follow's HOLD
+        mode does for a hand that starts at the rest orientation.
         """
         found = {}
         n = max(2, int(math.ceil(source.end_time / dt)) + 2)
@@ -112,6 +127,9 @@ class Region:
             if physical and np.linalg.norm(s.angular_velocity) > self.max_angular_speed:
                 found.setdefault('angular_speed',
                                  f't={t:.2f}: hand turns faster than max_angular_speed')
+            if physical and self.max_turn is not None and \
+                    np.any(np.abs(rotvec_from_quat(s.orientation)) > self.max_turn + 1e-9):
+                found.setdefault('turn', f't={t:.2f}: hand turned further than max_turn')
             if any(a <= t <= b for a, b in present) and \
                     not self.follow_box.contains(p + self.gripper_offset):
                 found.setdefault('follow_box',

@@ -24,9 +24,15 @@ sampling.py; rotations are rotation vectors, axis * angle in the world frame, se
   jump:     {offset, turn}                  instant step of the position and/or the orientation
                                             (class S only)
   withdraw: {to, duration}                  reach back (default {region: rest}), turning back
-                                            to the rest orientation
-The hand starts at the rest orientation (the world frame's). Scenarios without a turn draw the
-same values with the same seed as before the orientation existed.
+                                            to the rest orientation, at a peak turning speed of
+                                            at most WITHDRAW_TURN_SPEED (the turn then takes
+                                            longer than the reach)
+The hand starts at the rest orientation (the world frame's). It stands for the forearm in its
+neutral (mid) rotation, so turns about x are pronation/supination from neutral, where the
+functional range is about +-50 deg (Morrey et al. 1981); the block's flat side up is a visual
+convention, not a palm facing up. Turns about z are the whole hand turning about the vertical
+(during a reach mostly from the shoulder and elbow), not wrist deviation. Scenarios without a
+turn draw the same values with the same seed as before the orientation existed.
 
 resolve() repeats the draw (attempt 0, 1, ...) until the motion passes the region check, and
 returns a Resolved: only concrete numbers, rebuildable without the sampler, published and stored
@@ -50,6 +56,11 @@ import yaml
 
 CLASSES = ('N', 'P', 'S')
 MAX_ATTEMPTS = 200
+# Peak speed of the withdraw's turn back to the rest orientation, rad/s: everyday forearm rotation
+# peaks at about 3.2 rad/s (arXiv 2408.14361, abstract); 2.5 keeps the turn back at an ordinary
+# pace. Undoing a large turn within a fast withdraw reached 4.3 rad/s before (literature check
+# 30 Nov).
+WITHDRAW_TURN_SPEED = 2.5
 DRIFT_RADIUS = 0.05  # m; engineering choice: drift stays near the presentation point
 # rad (~9 deg); engineering choice: orientation drift stays near the presented orientation
 TURN_DRIFT_RADIUS = 0.15
@@ -318,11 +329,20 @@ def _draw(spec: Mapping[str, Any], rng: np.random.Generator, region: Region, see
         elif kind == 'withdraw':
             to = sampler.vector(params.get('to', {'region': 'rest'}), f'{key}.to')
             duration = sampler.scalar(params['duration'], f'{key}.duration')
-            # Turning by -phi undoes the orientation exp(phi) the hand has now.
-            blocks.add_reach(tl, t, pos, to, duration, label='withdraw',
-                             rotation=-tl.rotation_vector(t))
-            tl.add_event(t, 'phase', name='withdraw', target=[float(v) for v in to])
-            t += duration
+            # Turning by -phi undoes the orientation exp(phi) the hand has now. A minimum-jerk turn
+            # by angle a over T peaks at 1.875 a / T: a turn too large for the reach's duration
+            # gets its own, longer unit (position and turn start together).
+            back = -tl.rotation_vector(t)
+            turn_duration = 1.875 * float(np.linalg.norm(back)) / WITHDRAW_TURN_SPEED
+            if turn_duration > duration:
+                blocks.add_reach(tl, t, pos, to, duration, label='withdraw')
+                blocks.add_turn(tl, t, back, turn_duration, label='withdraw turn')
+                tl.add_event(t, 'phase', name='withdraw', target=[float(v) for v in to],
+                             turn_duration=turn_duration)
+            else:
+                blocks.add_reach(tl, t, pos, to, duration, label='withdraw', rotation=back)
+                tl.add_event(t, 'phase', name='withdraw', target=[float(v) for v in to])
+            t += max(duration, turn_duration)
             pos = to
     tl.add_event(max(t, tl.end_time), 'end')
     resolved.sampled = sampler.record

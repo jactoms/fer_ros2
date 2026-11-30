@@ -19,7 +19,9 @@ container, so every node on the DDS domain sees its topics.
 The hand is a mocap body: the node places and turns it every physics step, no forces act on it,
 and it does not collide. The pose published is read back from MuJoCo (`xpos`, `xquat`). The
 hand frame's origin is the block's centre; at the rest orientation it is aligned with the world
-frame (x towards the receiver, the forearm axis; z up, the palm normal).
+frame (x towards the receiver, the forearm axis; z up). The rest orientation stands for the forearm
+in its neutral (mid) rotation, so turns about x are pronation/supination from neutral; the block's
+flat side up is a visual convention, not a palm facing up.
 
 ## Interfaces
 
@@ -74,10 +76,10 @@ smooth by construction, the same at any step rate, and the same for the same see
 | `scenarios/N2_present_drift.yaml` | N | as N1, presenting 10 s with a slow drift (1–3 cm/s) within 5 cm |
 | `scenarios/N3_speed_levels.yaml` | N | as N1 at three reach durations 1.4 / 0.9 / 0.5 s; report per level |
 | `scenarios/P1_target_change.yaml` | P (perturbed) | the target moves 5–20 cm 10–300 ms after the reach starts (double-step), added on top of the running reach |
-| `scenarios/N4_present_turn.yaml` | N | as N2 (position), and the hand turns: during the reach (forearm ±34°, wrist ±11°, vertical ±17°), slow orientation drift while presenting, a deliberate forearm turn of 29° or 46° in 0.6–1.0 s, back to the rest orientation on withdraw (all *swept*). For Follow HOLD vs FULL |
+| `scenarios/N4_present_turn.yaml` | N | as N2 (position), and the hand turns: during the reach (forearm ±34°, wrist ±11°, vertical ±17°), slow orientation drift while presenting, a deliberate forearm turn of 29° or 46° in 0.6–1.0 s, back to the rest orientation on withdraw at ≤ 2.5 rad/s (amounts *swept*, turning during the reach *literature*: Desmurget 1996). The sum is bounded by the region check (forearm ±50°, Morrey 1981). For Follow HOLD vs FULL |
 | `scenarios/S1_jump.yaml` | S (stress, not physical) | presents, then a 10 cm step jump, presents again |
 | `scenarios/S2_turn_jump.yaml` | S | presents, then a 30° step of the orientation about the vertical, then one about the forearm axis; the orientation counterpart of S1 |
-| `scenarios/regions.yaml` | | Transfer and rest boxes, Follow workspace with the gripper 10 cm above, keep-out radius, z_min, speed limit; every draw is checked against it (redrawn otherwise) |
+| `scenarios/regions.yaml` | | Transfer and rest boxes, Follow workspace with the gripper 10 cm above, keep-out radius, z_min, speed limit 2 m/s, turning-speed limit 3.5 rad/s, turn bound `max_turn` (forearm ±50°, wrist ±40°, vertical ±30° from rest); every draw is checked against it (redrawn otherwise) |
 
 Every value in a scenario file is a fixed number or a spec (`{uniform: [lo, hi]}`, `{choice:
 [...]}`, `{normal: [m, sd], min:, max:}`, `{region: transfer}`, `{norm: ..., plane: xy}`); each
@@ -89,8 +91,10 @@ quaternion columns the orientation is replayed too), with time scaling.
 **Orientation** (`scenario/rotation.py`, `timeline.py`): a unit can also turn the hand, by a
 rotation vector (axis × angle, rad, world frame) with the unit's own minimum-jerk shape: `reach`
 `turn`, the `turn` phase, `present` `turn_drift_speed`, `jump` `turn`; `withdraw` turns back to
-the rest orientation. The turns are composed in the order of their start, each about its fixed
-world axis, so every turn is exactly its angle. Scenarios without a turn draw the same values
+the rest orientation, at a peak of at most 2.5 rad/s (a large turn back then takes longer than
+the withdraw's reach). The turns are composed in the order of their start, each about its fixed
+world axis, so every turn is exactly its angle. The minimum-jerk shape is an approximation for
+rotations (its evidence is for position; Salmond et al. 2017). Scenarios without a turn draw the same values
 with the same seed as before.
 
 ```bash

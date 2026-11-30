@@ -1,11 +1,13 @@
 # P1: the target changes during the reach (double-step), added on top of the running reach.
+# Reach and change units overlap: peaks reach up to ~1.95 m/s, the fastest of classes N/P and above
+# handover data (Kupcsik 2018: <= 1 m/s); a worst case, report it as such.
 name: P1_target_change
 class: P
 purpose: worst case for the meeting point of (c); switch time, tracking error
 region: default
 rest: {region: rest}
 phases:
-  - wait: {onset: {uniform: [0.2, 0.4]}}          # B6, literature (Shibata 1995 [X])
+  - wait: {onset: {uniform: [0.2, 0.4]}}          # B6, swept (see N1)
   - reach:
       to: {region: transfer}
       duration: {uniform: [0.8, 1.4]}             # B1, swept (see N1)
@@ -14,7 +16,8 @@ phases:
   - change:                                       # B3, literature: superposition (Flash & Henis
                                                   # 1991; Henis & Flash 1995; Chomienne 2021)
       after_reach_start: {uniform: [0.01, 0.30]}  # literature: double-step intervals 10-300 ms
+                                                  # (Henis & Flash 1995)
       offset: {norm: {uniform: [0.05, 0.20]}, plane: xy}   # swept: 5-20 cm
       duration: {uniform: [0.5, 0.9]}             # swept
   - present: {duration: 8.0}
-  - withdraw: {duration: {uniform: [0.6, 1.0]}}
+  - withdraw: {duration: {uniform: [0.6, 1.0]}}   # swept, not from data (see N1)

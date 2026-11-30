@@ -5,16 +5,17 @@ purpose: displaced and drifting hand (proposal); tracking error during the trans
 region: default
 rest: {region: rest}
 phases:
-  - wait: {onset: {uniform: [0.2, 0.4]}}          # B6, literature (Shibata 1995 [X])
+  - wait: {onset: {uniform: [0.2, 0.4]}}          # B6, swept (see N1)
   - reach:
       to: {region: transfer}
       duration: {uniform: [0.8, 1.4]}             # B1, swept (see N1)
-      peak_at: {uniform: [0.40, 0.50]}            # B2, literature (Shibata 1995 [X])
+      peak_at: {uniform: [0.40, 0.50]}            # B2, literature (Nagasaki 1989; see N1)
       scatter: 0.01                               # B5, swept
       correct: true                               # B4, literature
   - present:
       duration: 10.0                              # fixed hold until S7
       drift_speed: {uniform: [0.01, 0.03]}        # B7, proposal requirement (1-3 cm/s), swept;
-                                                  # hand still moving at transfer (Basili 2009 [X])
+                                                  # Basili 2009 (hand still moving at transfer,
+                                                  # 12.5 cm/s) not verified [U]
       drift_unit_duration: [1.0, 2.0]             # swept
-  - withdraw: {duration: {uniform: [0.6, 1.0]}}
+  - withdraw: {duration: {uniform: [0.6, 1.0]}}   # swept, not from data (see N1)

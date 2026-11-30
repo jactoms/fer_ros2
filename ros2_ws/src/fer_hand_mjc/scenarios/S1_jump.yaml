@@ -10,4 +10,4 @@ phases:
   - present: {duration: 3.0}
   - jump: {offset: {norm: 0.10, plane: xy}}       # 10 cm in a random horizontal direction
   - present: {duration: 4.0}
-  - withdraw: {duration: 0.8}
+  - withdraw: {duration: 0.8}                     # swept, not from data (see N1)

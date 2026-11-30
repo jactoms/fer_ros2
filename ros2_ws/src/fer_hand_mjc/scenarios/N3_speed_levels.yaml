@@ -5,13 +5,16 @@ purpose: where the variants separate; slow / medium / fast reach (testing to the
 region: default
 rest: {region: rest}
 phases:
-  - wait: {onset: {uniform: [0.2, 0.4]}}          # B6, literature (Shibata 1995 [X])
+  - wait: {onset: {uniform: [0.2, 0.4]}}          # B6, swept (see N1)
   - reach:
       to: {region: transfer}
       duration: {choice: [1.4, 0.9, 0.5]}         # B1, swept levels: peak ~0.5 / 0.8 / 1.4 m/s
-                                                  # for a 0.39 m reach (Kupcsik 0.1-1 m/s [P])
+                                                  # for a 0.39 m reach (measured up to 1.8 m/s).
+                                                  # Kupcsik 2018 tested 0.1-1 m/s: the 0.5 s level
+                                                  # is a speed-limit level (testing to the
+                                                  # maximum), not typical human behaviour
       peak_at: {uniform: [0.40, 0.50]}            # B2, literature
       scatter: 0.01                               # B5, swept
       correct: true                               # B4, literature
   - present: {duration: 6.0}
-  - withdraw: {duration: 0.8}
+  - withdraw: {duration: 0.8}                     # swept, not from data (see N1)
