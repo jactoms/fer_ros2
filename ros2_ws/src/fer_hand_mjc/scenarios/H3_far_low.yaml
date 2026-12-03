@@ -1,0 +1,12 @@
+# H3_far_low (campaign scenario, 3 Dec): a far and low hand (gripper goal x 0.64; beyond the current box x 0.60), inside the wide workspace
+# (box + reach limit). With the current workspace Follow holds (goal outside).
+name: H3_far_low
+class: N
+purpose: wide workspace
+region: wide
+rest: [0.80, 0.0, 0.15]
+phases:
+  - wait: {onset: 0.3}
+  - reach: {to: [0.64,-0.20,0.16], duration: 1.1, peak_at: 0.5, scatter: 0.0, correct: false}
+  - present: {duration: 3.0}
+  - withdraw: {duration: 0.8}

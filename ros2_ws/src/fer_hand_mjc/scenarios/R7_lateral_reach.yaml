@@ -1,0 +1,12 @@
+# R7 (campaign scenario): a sideways reach (along y, not towards the robot), entering the Follow box
+# from the side: direction independence of the prediction and the workspace clip.
+name: R7_lateral_reach
+class: N
+purpose: anticipation v2, lateral reach
+region: default
+rest: [0.45, -0.40, 0.25]
+phases:
+  - wait: {onset: 0.3}
+  - reach: {to: [0.45, 0.10, 0.31], duration: 1.0, peak_at: 0.45, scatter: 0.0, correct: false}
+  - present: {duration: 3.0}
+  - withdraw: {duration: 0.8}

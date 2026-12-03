@@ -6,6 +6,8 @@ identity transform. A region (regions.yaml) has:
   transfer        box of transfer points (where the hand presents)
   rest            box of rest points (the receiver's hand near the body, before the reach)
   follow_box      fer_moveit follow_workspace_min/max: where the gripper may follow
+  follow_reach    optional {center: [x, y, z], radius: r}: fer_moveit follow_workspace_reach_*
+                  (the gripper goal must also lie within r of center; default none)
   gripper_offset  the gripper above the hand (Follow goal offset)
   keepout_radius  the hand stays this far from the robot's base axis (x-y distance)
   z_min           lowest allowed hand height
@@ -69,6 +71,7 @@ class Region:
     max_speed: float
     max_angular_speed: float = math.inf
     max_turn: Optional[np.ndarray] = None
+    follow_reach: Optional[Tuple[np.ndarray, float]] = None
 
     @staticmethod
     def from_spec(name: str, spec: Mapping) -> 'Region':
@@ -87,7 +90,28 @@ class Region:
             max_speed=float(spec['max_speed']),
             max_angular_speed=float(spec.get('max_angular_speed', math.inf)),
             max_turn=Region._turn_bound(spec.get('max_turn'), name),
+            follow_reach=Region._reach(spec.get('follow_reach'), name),
         )
+
+    @staticmethod
+    def _reach(value, name: str) -> Optional[Tuple[np.ndarray, float]]:
+        if value is None:
+            return None
+        center = np.asarray(value['center'], float)
+        radius = float(value['radius'])
+        if center.shape != (3,) or not np.all(np.isfinite(center)) or not radius > 0.0:
+            raise ValueError(f'{name}.follow_reach needs center (3 values) and radius > 0')
+        return center, radius
+
+    def follow_contains(self, goal: Sequence[float]) -> bool:
+        """Tell whether a gripper goal lies in the Follow workspace (box and reach limit)."""
+        goal = np.asarray(goal, float)
+        if not self.follow_box.contains(goal):
+            return False
+        if self.follow_reach is None:
+            return True
+        center, radius = self.follow_reach
+        return bool(np.linalg.norm(goal - center) <= radius + 1e-9)
 
     @staticmethod
     def _turn_bound(value, name: str) -> Optional[np.ndarray]:
@@ -131,7 +155,7 @@ class Region:
                     np.any(np.abs(rotvec_from_quat(s.orientation)) > self.max_turn + 1e-9):
                 found.setdefault('turn', f't={t:.2f}: hand turned further than max_turn')
             if any(a <= t <= b for a, b in present) and \
-                    not self.follow_box.contains(p + self.gripper_offset):
+                    not self.follow_contains(p + self.gripper_offset):
                 found.setdefault('follow_box',
                                  f't={t:.2f}: gripper goal outside follow_box while presenting')
         return list(found.values())

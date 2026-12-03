@@ -1,0 +1,13 @@
+# R3 (campaign scenario): a reach that lands off (end-point sd = 0.05 s x peak speed, about 4 cm) and
+# is corrected by a second sub-movement (Meyer et al. 1988; Lee et al. 1997): the predicted end
+# must follow the correction.
+name: R3_corrected_reach
+class: N
+purpose: anticipation v2, corrective sub-movement
+region: default
+rest: [0.80, 0.0, 0.15]
+phases:
+  - wait: {onset: 0.3}
+  - reach: {to: [0.45, 0.0, 0.31], duration: 1.0, peak_at: 0.45, scatter: 0.05, correct: true}
+  - present: {duration: 3.0}
+  - withdraw: {duration: 0.8}

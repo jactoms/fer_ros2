@@ -28,3 +28,18 @@ default:
   # about the vertical +-30 deg (engineering: no functional-range source; the design draws +-17 deg
   # plus drift). Before this bound the N4 turns added up to 91 deg (36 % of seeds > 50 deg).
   max_turn: [0.87, 0.70, 0.52]      # rad
+# Wide workspace (3 Dec, option): the Follow box enlarged to x 0.30-0.70, y +-0.35, z 0.22-0.65 m,
+# cut by the reach limit (gripper goal within 0.77 m of (0, 0, 0.123): with the gripper down the
+# wrist centre must stay within reach of the shoulder; IK map in wp2_runs/2026-12-03_workspace).
+# Matches fer_moveit follow_workspace_* and fer_handover workspace_* of the wide configuration.
+wide:
+  transfer: {min: [0.36, -0.30, 0.20], max: [0.58, 0.30, 0.48]}
+  rest: {min: [0.78, -0.10, 0.12], max: [0.85, 0.10, 0.18]}
+  follow_box: {min: [0.30, -0.35, 0.22], max: [0.70, 0.35, 0.65]}
+  follow_reach: {center: [0.0, 0.0, 0.123], radius: 0.77}
+  gripper_offset: [0.0, 0.0, 0.1]
+  keepout_radius: 0.30
+  z_min: 0.05
+  max_speed: 2.0
+  max_angular_speed: 3.5
+  max_turn: [0.87, 0.70, 0.52]

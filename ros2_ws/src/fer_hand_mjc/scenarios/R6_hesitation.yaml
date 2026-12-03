@@ -1,0 +1,14 @@
+# R6 (campaign scenario): the hand hesitates: it stops halfway for 0.4 s, then continues. The
+# prediction must stop at the pause (not run on to a guessed end) and pick up the second reach.
+name: R6_hesitation
+class: N
+purpose: anticipation v2, stop and go
+region: default
+rest: [0.80, 0.0, 0.15]
+phases:
+  - wait: {onset: 0.3}
+  - reach: {to: [0.58, 0.0, 0.25], duration: 0.6, peak_at: 0.5, scatter: 0.0, correct: false}
+  - present: {duration: 0.4}
+  - reach: {to: [0.45, 0.0, 0.31], duration: 0.6, peak_at: 0.5, scatter: 0.0, correct: false}
+  - present: {duration: 3.0}
+  - withdraw: {duration: 0.8}

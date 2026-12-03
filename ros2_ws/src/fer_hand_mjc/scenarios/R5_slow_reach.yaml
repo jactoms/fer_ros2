@@ -1,0 +1,12 @@
+# R5 (campaign scenario): a slow, careful reach of 2 s (peak ~0.3 m/s; Kupcsik et al. 2018 tested
+# 0.1-1 m/s): the prediction must not run ahead of a slow hand.
+name: R5_slow_reach
+class: N
+purpose: anticipation v2, slow reach
+region: default
+rest: [0.80, 0.0, 0.15]
+phases:
+  - wait: {onset: 0.3}
+  - reach: {to: [0.47, 0.03, 0.30], duration: 2.0, peak_at: 0.42, scatter: 0.0, correct: false}
+  - present: {duration: 3.0}
+  - withdraw: {duration: 0.8}

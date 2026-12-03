@@ -1,0 +1,16 @@
+# C5 (campaign scenario): a curved crossing: while crossing, a second movement 12 cm towards the robot
+# is superposed (Henis & Flash superposition), so the path bends and ends nearer the robot
+# (handover reaches are often curved: Chan et al. 2021).
+name: C5_curved_cross
+class: N
+purpose: retreat rule and prediction, curved crossing
+region: default
+rest: [0.80, 0.0, 0.15]
+phases:
+  - wait: {onset: 0.3}
+  - reach: {to: [0.47, -0.24, 0.31], duration: 1.0, peak_at: 0.5, scatter: 0.0, correct: false}
+  - present: {duration: 0.8}
+  - reach: {to: [0.47, 0.24, 0.31], duration: 1.1, peak_at: 0.5, scatter: 0.0, correct: false}
+  - change: {after_reach_start: 0.25, offset: [-0.12, 0.0, 0.0], duration: 0.7}
+  - present: {duration: 2.0}
+  - withdraw: {duration: 0.8}

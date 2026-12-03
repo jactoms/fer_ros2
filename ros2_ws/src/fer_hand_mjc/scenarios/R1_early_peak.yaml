@@ -1,0 +1,12 @@
+# R1 (campaign scenario): a slow reach whose speed peaks early (Nagasaki 1989: slower movements peak
+# before the middle). The reach-end fit assumes a symmetric minimum-jerk profile: is it robust?
+name: R1_early_peak
+class: N
+purpose: anticipation v2, skewed speed profile
+region: default
+rest: [0.80, 0.0, 0.15]
+phases:
+  - wait: {onset: 0.3}
+  - reach: {to: [0.45, 0.05, 0.31], duration: 1.4, peak_at: 0.38, scatter: 0.0, correct: false}
+  - present: {duration: 3.0}
+  - withdraw: {duration: 0.8}

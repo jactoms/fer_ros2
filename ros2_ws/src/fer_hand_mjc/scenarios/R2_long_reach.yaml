@@ -1,0 +1,12 @@
+# R2 (campaign scenario): a long reach of 0.54 m (Kato et al. 2019: receivers extend the hand about
+# 0.55 m), so the prediction starts far away.
+name: R2_long_reach
+class: N
+purpose: anticipation v2, long reach / far prediction
+region: default
+rest: [0.92, -0.10, 0.15]
+phases:
+  - wait: {onset: 0.3}
+  - reach: {to: [0.42, 0.02, 0.31], duration: 1.2, peak_at: 0.45, scatter: 0.0, correct: false}
+  - present: {duration: 3.0}
+  - withdraw: {duration: 0.8}

@@ -1,0 +1,12 @@
+# W1 (campaign scenario): the hand starts to come, then goes back without presenting (an aborted
+# handover): the arm should brake while it is still approaching.
+name: W1_abort
+class: N
+purpose: anticipation, withdraw during the approach
+region: default
+rest: [0.80, 0.0, 0.15]
+phases:
+  - wait: {onset: 0.3}
+  - reach: {to: [0.50, 0.0, 0.30], duration: 0.9}
+  - present: {duration: 0.15}
+  - withdraw: {duration: 0.8}

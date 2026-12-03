@@ -1,0 +1,17 @@
+# C9 (campaign scenario, 3 Dec, user's case): the hand goes to one side (left); after only 0.2 s,
+# while the robot is still on its way there, it curves over to the other side (a second movement
+# 10 cm towards the robot is superposed during the crossing, so the path bends), presents and
+# withdraws. Tests the stop rules, the prediction and the fluency of the arm's turn-around.
+name: C9_side_then_curve
+class: N
+purpose: retreat rule and fluency, side then curved switch
+region: default
+rest: [0.80, 0.0, 0.15]
+phases:
+  - wait: {onset: 0.3}
+  - reach: {to: [0.47, -0.25, 0.31], duration: 0.9, peak_at: 0.5, scatter: 0.0, correct: false}
+  - present: {duration: 0.2}
+  - reach: {to: [0.47, 0.22, 0.31], duration: 1.1, peak_at: 0.5, scatter: 0.0, correct: false}
+  - change: {after_reach_start: 0.2, offset: [-0.10, 0.0, 0.0], duration: 0.7}
+  - present: {duration: 2.0}
+  - withdraw: {duration: 0.8}

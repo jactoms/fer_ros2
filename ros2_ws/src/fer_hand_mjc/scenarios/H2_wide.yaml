@@ -1,0 +1,12 @@
+# H2_wide (campaign scenario, 3 Dec): a hand far to the side (y 0.33; beyond the current box +-0.30), inside the wide workspace
+# (box + reach limit). With the current workspace Follow holds (goal outside).
+name: H2_wide
+class: N
+purpose: wide workspace
+region: wide
+rest: [0.80, 0.0, 0.15]
+phases:
+  - wait: {onset: 0.3}
+  - reach: {to: [0.48,0.33,0.30], duration: 1.1, peak_at: 0.5, scatter: 0.0, correct: false}
+  - present: {duration: 3.0}
+  - withdraw: {duration: 0.8}

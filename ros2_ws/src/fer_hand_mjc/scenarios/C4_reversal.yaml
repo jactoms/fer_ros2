@@ -1,0 +1,15 @@
+# C4 (campaign scenario): the hand starts to cross, turns back halfway without a pause, presents on
+# the left, withdraws: a predicted end must be dropped quickly; no stop on the turn.
+name: C4_reversal
+class: N
+purpose: retreat rule and prediction, reversal
+region: default
+rest: [0.80, 0.0, 0.15]
+phases:
+  - wait: {onset: 0.3}
+  - reach: {to: [0.45, -0.25, 0.31], duration: 1.0, peak_at: 0.5, scatter: 0.0, correct: false}
+  - present: {duration: 0.5}
+  - reach: {to: [0.45, 0.12, 0.31], duration: 0.6, peak_at: 0.5, scatter: 0.0, correct: false}
+  - reach: {to: [0.45, -0.20, 0.31], duration: 0.6, peak_at: 0.5, scatter: 0.0, correct: false}
+  - present: {duration: 2.0}
+  - withdraw: {duration: 0.8}

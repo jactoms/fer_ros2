@@ -1,0 +1,12 @@
+# H1_high (campaign scenario, 3 Dec): a high hand (gripper goal z 0.56; beyond the current box top 0.50), inside the wide workspace
+# (box + reach limit). With the current workspace Follow holds (goal outside).
+name: H1_high
+class: N
+purpose: wide workspace
+region: wide
+rest: [0.80, 0.0, 0.15]
+phases:
+  - wait: {onset: 0.3}
+  - reach: {to: [0.42,0.0,0.46], duration: 1.1, peak_at: 0.5, scatter: 0.0, correct: false}
+  - present: {duration: 3.0}
+  - withdraw: {duration: 0.8}

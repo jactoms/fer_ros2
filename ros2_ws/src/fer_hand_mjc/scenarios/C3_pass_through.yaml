@@ -1,0 +1,13 @@
+# C3 (campaign scenario): the hand comes in on the left, then crosses and keeps going out of the box
+# on the right (y 0.48) without stopping, then withdraws: "leaving the workspace" must stop the arm.
+name: C3_pass_through
+class: N
+purpose: retreat rule, pass-through out of the box
+region: default
+rest: [0.80, 0.0, 0.15]
+phases:
+  - wait: {onset: 0.3}
+  - reach: {to: [0.45, -0.25, 0.31], duration: 1.0, peak_at: 0.5, scatter: 0.0, correct: false}
+  - present: {duration: 0.5}
+  - reach: {to: [0.45, 0.48, 0.31], duration: 1.2, peak_at: 0.5, scatter: 0.0, correct: false}
+  - withdraw: {duration: 0.8}

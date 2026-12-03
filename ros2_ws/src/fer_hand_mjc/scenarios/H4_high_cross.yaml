@@ -1,0 +1,14 @@
+# H4 (campaign scenario, 3 Dec): a crossing at height (gripper goal z 0.54, y +-0.28) inside the wide
+# workspace, then a withdraw.
+name: H4_high_cross
+class: N
+purpose: wide workspace and retreat rule
+region: wide
+rest: [0.80, 0.0, 0.15]
+phases:
+  - wait: {onset: 0.3}
+  - reach: {to: [0.42, -0.28, 0.44], duration: 1.1, peak_at: 0.5, scatter: 0.0, correct: false}
+  - present: {duration: 1.0}
+  - reach: {to: [0.42, 0.28, 0.44], duration: 1.1, peak_at: 0.5, scatter: 0.0, correct: false}
+  - present: {duration: 2.0}
+  - withdraw: {duration: 0.8}

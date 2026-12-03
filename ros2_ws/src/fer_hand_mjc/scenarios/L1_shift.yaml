@@ -1,0 +1,14 @@
+# L1 (campaign scenario, not in the repo): the hand slides 20 cm sideways while presenting, then
+# stops: the position counterpart of N4's deliberate turn (same law: feed-forward + gain).
+name: L1_shift
+class: N
+purpose: linear overshoot after a smooth move while presenting
+region: default
+rest: [0.80, 0.0, 0.15]
+phases:
+  - wait: {onset: 0.3}
+  - reach: {to: [0.45, -0.10, 0.31], duration: 1.0}
+  - present: {duration: 3.0}
+  - reach: {to: [0.45, 0.10, 0.31], duration: 0.7}
+  - present: {duration: 3.0}
+  - withdraw: {duration: 0.8}

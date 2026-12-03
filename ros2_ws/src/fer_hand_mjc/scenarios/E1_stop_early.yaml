@@ -1,0 +1,12 @@
+# E1 (campaign scenario): the hand stops 10 cm short of the usual transfer point (0.55 instead of
+# ~0.45 m from the base): does the prediction's lead make the arm run past where it stopped?
+name: E1_stop_early
+class: N
+purpose: anticipation, a reach that ends early
+region: default
+rest: [0.80, 0.0, 0.15]
+phases:
+  - wait: {onset: 0.3}
+  - reach: {to: [0.55, 0.0, 0.31], duration: 0.9}
+  - present: {duration: 3.0}
+  - withdraw: {duration: 0.8}

@@ -1,0 +1,16 @@
+# W2 (campaign scenario): while presenting, the hand pulls back 13 cm (still inside the workspace),
+# holds, comes back and presents again: stop, wait, resume.
+name: W2_pull_back
+class: N
+purpose: anticipation, retreat and return
+region: default
+rest: [0.80, 0.0, 0.15]
+phases:
+  - wait: {onset: 0.3}
+  - reach: {to: [0.45, 0.0, 0.31], duration: 1.0}
+  - present: {duration: 2.0}
+  - reach: {to: [0.58, 0.0, 0.31], duration: 0.6}
+  - present: {duration: 1.5}
+  - reach: {to: [0.45, 0.0, 0.31], duration: 0.8}
+  - present: {duration: 3.0}
+  - withdraw: {duration: 0.8}

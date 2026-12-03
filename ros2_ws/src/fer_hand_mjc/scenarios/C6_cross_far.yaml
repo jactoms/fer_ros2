@@ -1,0 +1,15 @@
+# C6_cross_far (campaign scenario, 3 Dec): the hand comes in, then crosses in front of the robot from
+# (0.58, -0.25) to (0.58, 0.25) in 1.0 s, presents, and withdraws to the body. The crossing must not stop
+# the robot (v1's base-axis rule mistakes it for a retreat past the centre); the withdraw must.
+name: C6_cross_far
+class: N
+purpose: retreat rule, crossing in front of the robot
+region: default
+rest: [0.80, 0.0, 0.15]
+phases:
+  - wait: {onset: 0.3}
+  - reach: {to: [0.58, -0.25, 0.31], duration: 1.0, peak_at: 0.5, scatter: 0.0, correct: false}
+  - present: {duration: 1.0}
+  - reach: {to: [0.58, 0.25, 0.31], duration: 1.0, peak_at: 0.5, scatter: 0.0, correct: false}
+  - present: {duration: 2.0}
+  - withdraw: {duration: 0.8}
