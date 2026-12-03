@@ -589,7 +589,9 @@ MotionServer::MotionServer(
   follow_feedback_period_(node->declare_parameter("follow_feedback_period", 0.1)),
   follow_workspace_(Workspace::from(
     node->declare_parameter("follow_workspace_min", std::vector<double>{0.25, -0.30, 0.25}),
-    node->declare_parameter("follow_workspace_max", std::vector<double>{0.60, 0.30, 0.50}))),
+    node->declare_parameter("follow_workspace_max", std::vector<double>{0.60, 0.30, 0.50}),
+    node->declare_parameter("follow_workspace_reach_center", std::vector<double>{0.0, 0.0, 0.123}),
+    node->declare_parameter("follow_workspace_reach_radius", 0.0))),
   follow_halt_timeout_(node->declare_parameter("follow_halt_timeout", 1.0)),
   follow_stall_{
     node->declare_parameter("follow_stall_window", 0.5),

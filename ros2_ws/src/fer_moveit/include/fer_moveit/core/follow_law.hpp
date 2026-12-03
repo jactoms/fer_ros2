@@ -51,11 +51,21 @@ struct Workspace
 {
   Eigen::Vector3d min;
   Eigen::Vector3d max;
+  /// Optional reach limit: the point must also lie within `reach_radius` of `reach_center` (the
+  /// arm's reachable space with the gripper down is a dome, not a box: a larger box needs it).
+  /// reach_radius <= 0: no limit (the box alone).
+  Eigen::Vector3d reach_center{Eigen::Vector3d::Zero()};
+  double reach_radius{0.0};
 
   /// \throw std::invalid_argument unless both have 3 values and min < max on every axis.
   static Workspace from(const std::vector<double> & min, const std::vector<double> & max);
+  /// \brief The box plus a reach sphere (\p radius <= 0: none).
+  /// \throw std::invalid_argument as above, or if \p center does not have 3 values.
+  static Workspace from(
+    const std::vector<double> & min, const std::vector<double> & max,
+    const std::vector<double> & center, double radius);
 
-  /// \brief True if \p point is inside the box or on its wall.
+  /// \brief True if \p point is inside the box or on its wall (and within the reach sphere).
   bool contains(const Eigen::Vector3d & point) const;
 };
 

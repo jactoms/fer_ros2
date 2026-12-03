@@ -198,6 +198,21 @@ TEST(Workspace, DoesNotContainWhatIsOutsideOnAnyAxis)
   EXPECT_FALSE(box.contains({0.4, 0.0, 0.51}));
 }
 
+TEST(Workspace, AReachLimitCutsTheBoxsFarCorners)
+{
+  // Wide box with the reach sphere of 3 Dec: low and near points are in, the far high corner
+  // (unreachable with the gripper down) is out, and radius 0 means the box alone.
+  const auto wide =
+    Workspace::from({0.30, -0.35, 0.22}, {0.70, 0.35, 0.65}, {0.0, 0.0, 0.123}, 0.77);
+  EXPECT_TRUE(wide.contains({0.65, 0.35, 0.25}));
+  EXPECT_TRUE(wide.contains({0.40, 0.30, 0.60}));
+  EXPECT_FALSE(wide.contains({0.65, 0.35, 0.60}));
+  EXPECT_FALSE(wide.contains({0.70, 0.0, 0.50}));
+  const auto box = Workspace::from({0.30, -0.35, 0.22}, {0.70, 0.35, 0.65}, {0.0, 0.0, 0.0}, 0.0);
+  EXPECT_TRUE(box.contains({0.70, 0.35, 0.65}));
+  EXPECT_THROW(Workspace::from({0, 0, 0}, {1, 1, 1}, {0.0, 0.0}, 0.5), std::invalid_argument);
+}
+
 TEST(Workspace, RejectsABoxThatIsNotOne)
 {
   EXPECT_THROW(Workspace::from({0.0, 0.0}, {1.0, 1.0, 1.0}), std::invalid_argument);

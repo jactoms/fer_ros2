@@ -38,9 +38,24 @@ Workspace Workspace::from(const std::vector<double> & min, const std::vector<dou
   return workspace;
 }
 
+Workspace Workspace::from(
+  const std::vector<double> & min, const std::vector<double> & max,
+  const std::vector<double> & center, double radius)
+{
+  Workspace workspace = from(min, max);
+  if (center.size() != 3)
+  {
+    throw std::invalid_argument("workspace reach center needs 3 values (x, y, z)");
+  }
+  workspace.reach_center = {center[0], center[1], center[2]};
+  workspace.reach_radius = radius;
+  return workspace;
+}
+
 bool Workspace::contains(const Eigen::Vector3d & point) const
 {
-  return (point.array() >= min.array()).all() && (point.array() <= max.array()).all();
+  return (point.array() >= min.array()).all() && (point.array() <= max.array()).all() &&
+         (reach_radius <= 0.0 || (point - reach_center).norm() <= reach_radius);
 }
 
 double approach_speed(double distance, const FollowGains & gains)

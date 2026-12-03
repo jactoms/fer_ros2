@@ -46,6 +46,12 @@ fer_moveit_motion_server:
     # MuJoCo, 6 Nov: every corner reached (far high ones slowed, 3-12 mm short); x 0.65 / z 0.55 halted.
     follow_workspace_min: [0.25, -0.30, 0.25]  # m
     follow_workspace_max: [0.60, 0.30, 0.50]   # m
+    # Optional reach limit (radius <= 0: off): the goal must also lie within the radius of the
+    # center. With the gripper down the wrist centre is 0.21 m above the goal, so a sphere around
+    # (0, 0, 0.333 - 0.21) bounds the wrist's distance from the shoulder (reach ~0.79 m, IK map of
+    # 3 Dec: wp2_runs/2026-12-03_workspace). Needed for a larger box (the reachable space is a dome).
+    follow_workspace_reach_center: [0.0, 0.0, 0.123]  # m
+    follow_workspace_reach_radius: 0.0                # m, e.g. 0.77 with the wide box
     follow_halt_timeout: 1.0            # s, stream halted this long: end with UNREACHABLE
     # Stall watchdog: over follow_stall_window, the TCP progresses along the net commanded
     # displacement at < follow_stall_ratio of the commanded speed, for follow_stall_timeout: end
