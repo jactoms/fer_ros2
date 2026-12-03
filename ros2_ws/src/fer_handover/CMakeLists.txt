@@ -24,6 +24,7 @@ add_library(handover_core STATIC
   src/core/kalman.cpp
   src/core/fault_model.cpp
   src/core/target_provider.cpp
+  src/core/reach_predictor.cpp
 )
 set_target_properties(handover_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(handover_core PUBLIC
@@ -64,6 +65,8 @@ if(BUILD_TESTING)
   target_link_libraries(test_target_provider handover_core)
   ament_add_gtest(test_imm test/test_imm.cpp)
   target_link_libraries(test_imm handover_core)
+  ament_add_gtest(test_reach_predictor test/test_reach_predictor.cpp)
+  target_link_libraries(test_reach_predictor handover_core)
 endif()
 
 ament_export_dependencies(eigen3_cmake_module Eigen3)

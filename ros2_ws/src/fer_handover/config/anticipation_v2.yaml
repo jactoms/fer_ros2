@@ -1,0 +1,24 @@
+# Anticipation v2 overlay (load after hand_estimator.yaml): IMM estimator and the v2 options of
+# handover_target, as tested in the 3 Dec campaign (wp2_runs/2026-12-03_v2/RESULTS.md).
+hand_estimator:
+  ros__parameters:
+    position:
+      model: imm
+handover_target:
+  ros__parameters:
+    reach_horizon: true
+    delay: 0.14
+    reach_speed: 0.5
+    horizon_max: 0.6
+    cv_horizon_max: 0.15
+    max_lead: 0.30
+    gate_speed_low: 0.05
+    gate_speed_high: 0.20
+    gate_uncertainty: 1.0
+    use_still_probability: true
+    reach_prediction: true
+    standoff: 0.01
+    clip_to_workspace: true
+    clip_margin: 0.01
+    target_max_speed: 1.5
+    target_max_acceleration: 8.0

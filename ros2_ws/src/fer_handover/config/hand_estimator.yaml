@@ -69,6 +69,8 @@ handover_target:
     leave_speed: 0.05              # m/s
     workspace_min: [0.25, -0.30, 0.25]  # m, Follow's workspace box
     workspace_max: [0.60, 0.30, 0.50]   # m
+    workspace_reach_center: [0.0, 0.0, 0.123]  # m, reach limit as Follow's follow_workspace_reach_*
+    workspace_reach_radius: 0.0                # m, <= 0: off (0.77 with the wide box)
     freeze_lead: 0.10              # s
     # Release: stopped and the goal point more than release_margin outside the box: track the
     # live hand again (Follow holds the arm while the goal is outside). The box must not be
@@ -80,3 +82,40 @@ handover_target:
     resume_distance: 0.01          # m
     resume_hold: 0.30              # s
     resume_rate: 2.0               # 1/s
+    # Anticipation v2 (core/target_provider). Every value below keeps v1;
+    # config/anticipation_v2.yaml turns them on. motion_topic: the estimator's still probability
+    # (IMM only).
+    motion_topic: /hand_estimator/motion
+    reach_horizon: false           # look-ahead = delay + distance / reach_speed (<= horizon_max)
+    delay: 0.14                    # s
+    reach_speed: 0.5               # m/s
+    horizon_max: 0.6               # s
+    cv_horizon_max: 10.0           # s, cap of the constant-velocity look-ahead (v2: 0.15)
+    gate_speed_low: 0.0            # m/s, certainty gate ramp on the hand speed (0/0 = off)
+    gate_speed_high: 0.0           # m/s
+    gate_uncertainty: 0.0          # k of |lead|^2 / (|lead|^2 + k tau^2 tr(Sigma_v)); 0 = off
+    use_still_probability: false   # lead x (1 - still probability)
+    reach_prediction: false        # predicted end of the reach (minimum-jerk fit) blended in
+    reach_prediction_near: false   # the predicted end also when near (decision D blends only the rest)
+    reach:
+      speed_window: 0.1            # s, speeds from positions over this window
+      onset_speed: 0.15            # m/s
+      stop_speed: 0.05             # m/s
+      stop_hold: 0.2               # s
+      min_duration: 0.3            # s, fit range of the reach duration
+      max_duration: 2.5            # s
+      min_progress: 0.5            # fraction of the reach before a prediction counts
+      full_progress: 0.75          # full confidence from here
+      max_residual: 0.05           # relative RMS residual of the fit
+      max_distance: 1.0            # m
+    standoff: 0.0                  # m, the lead stops this short of the predicted point
+    clip_to_workspace: false       # the predicted goal point stays inside the box
+    clip_margin: 0.01              # m
+    target_max_speed: 0.0          # m/s, smoothing of lead changes and jumps (0 = off)
+    target_max_acceleration: 0.0   # m/s^2
+    # Stop rules' reference (decision B): base = away from the base axis (v1; a crossing in front
+    # of the robot is mistaken for a retreat past the centre); reach_start = along the robot ->
+    # person direction estimated from where the last reach from outside the box began; person =
+    # along the fixed person_direction.
+    retreat_reference: base
+    person_direction: [1.0, 0.0, 0.0]   # robot -> person (x, y used)

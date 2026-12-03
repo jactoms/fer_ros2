@@ -15,6 +15,7 @@ def launch_setup(context, *args, **kwargs) -> List[Node]:
     horizon = LaunchConfiguration('horizon').perform(context)
     seed = LaunchConfiguration('seed').perform(context)
     target = LaunchConfiguration('target').perform(context).lower() == 'true'
+    retreat_reference = LaunchConfiguration('retreat_reference').perform(context)
 
     estimator = {'input_frame': 'hand_noisy' if faults else 'hand'}
     if horizon:
@@ -31,10 +32,11 @@ def launch_setup(context, *args, **kwargs) -> List[Node]:
                  output='both', arguments=['--ros-args', '--log-level', log_level],
                  parameters=[params_file, overrides]))
     if target:
+        overrides = {'retreat_reference': retreat_reference} if retreat_reference else {}
         nodes.append(
             Node(package='fer_handover', executable='handover_target', name='handover_target',
                  output='both', arguments=['--ros-args', '--log-level', log_level],
-                 parameters=[params_file]))
+                 parameters=[params_file, overrides]))
     return nodes
 
 
@@ -57,5 +59,9 @@ def generate_launch_description() -> LaunchDescription:
         DeclareLaunchArgument(
             'target', default_value='false',
             description='true: also start handover_target (the frame Follow follows).'),
+        DeclareLaunchArgument(
+            'retreat_reference', default_value='',
+            description="handover_target stop rule: base, reach_start or person; '' keeps "
+                        'params_file.'),
         OpaqueFunction(function=launch_setup),
     ])
