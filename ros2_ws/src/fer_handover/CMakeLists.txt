@@ -62,6 +62,8 @@ if(BUILD_TESTING)
   target_link_libraries(test_fault_model handover_core)
   ament_add_gtest(test_target_provider test/test_target_provider.cpp)
   target_link_libraries(test_target_provider handover_core)
+  ament_add_gtest(test_imm test/test_imm.cpp)
+  target_link_libraries(test_imm handover_core)
 endif()
 
 ament_export_dependencies(eigen3_cmake_module Eigen3)

@@ -82,6 +82,76 @@ private:
   Eigen::Matrix<double, 6, 6> P_{Eigen::Matrix<double, 6, 6>::Identity()};
 };
 
+/// \brief Settings of PositionImm: the moving model is PositionKalman's constant-velocity model
+/// (`moving`, including the gate and restart rule); the still model holds the hand in place.
+struct ImmSettings
+{
+  KalmanSettings moving;  ///< constant velocity: process noise, measurement noise, gate, restart
+  /// Still model: position random walk of spectral density q (m²/s); 1e-4 lets a presenting hand
+  /// drift by about 1 cm per s^0.5 without leaving the model.
+  double still_position_noise{1e-4};
+  /// Still model: standard deviation of the velocity it allows per step (m/s).
+  double still_velocity_noise{0.01};
+  /// Rate of switching between the models (1/s): p_switch = 1 - exp(-rate * dt) per step.
+  double switch_rate{2.0};
+
+  /// \throw std::invalid_argument for a negative or non-finite value.
+  void validate() const;
+};
+
+/// \brief Interacting multiple model filter on a 3-D position with two models: constant velocity
+/// (the hand moves) and still (the hand rests: velocity 0, small position random walk).
+///
+/// Standard IMM cycle per measurement (Blom & Bar-Shalom 1988): mix the model states with the
+/// Markov switching probabilities, predict and update each model, weight the models by the
+/// likelihood of the measurement, combine. The combined velocity is the moving model's weighted by
+/// its probability, so the estimate settles to 0 at rest instead of carrying the constant-velocity
+/// filter's noise, and still_probability() says how sure the filter is that the hand has stopped.
+/// The outlier gate rejects a measurement only if every model finds it an outlier; after
+/// `moving.max_rejections` rejections in a row the filter restarts, as PositionKalman does.
+class PositionImm
+{
+public:
+  /// \throw std::invalid_argument for invalid \p settings.
+  explicit PositionImm(const ImmSettings & settings);
+
+  /// \brief Add the measurement \p z taken at time \p t (see PositionKalman::update); nis is the
+  /// smaller of the two models' values.
+  Innovation update(double t, const Eigen::Vector3d & z);
+
+  bool initialised() const { return initialised_; }
+  double time() const { return t_; }
+
+  /// \brief Combined estimate.
+  const Eigen::Vector3d & position() const { return p_; }
+  const Eigen::Vector3d & velocity() const { return v_; }
+  const Eigen::Matrix<double, 6, 6> & covariance() const { return P_; }
+  /// \brief Probability of the still model, in [0, 1].
+  double still_probability() const { return mu_[1]; }
+
+  /// \brief Position predicted \p horizon s after the last measurement (combined: p + v * horizon).
+  Eigen::Vector3d predict(double horizon) const;
+  /// \brief Covariance of predict(\p horizon), 3 x 3 (the combined covariance propagated with the
+  /// constant-velocity model).
+  Eigen::Matrix3d predict_covariance(double horizon) const;
+
+  void reset();
+
+private:
+  void combine();
+
+  ImmSettings s_;
+  bool initialised_{false};
+  int rejections_{0};
+  double t_{0.0};
+  Eigen::Matrix<double, 6, 1> x_[2];
+  Eigen::Matrix<double, 6, 6> Px_[2];
+  double mu_[2]{0.5, 0.5};
+  Eigen::Vector3d p_{Eigen::Vector3d::Zero()};
+  Eigen::Vector3d v_{Eigen::Vector3d::Zero()};
+  Eigen::Matrix<double, 6, 6> P_{Eigen::Matrix<double, 6, 6>::Identity()};
+};
+
 /// \brief Constant angular velocity filter on an orientation (multiplicative / error-state).
 ///
 /// Nominal state: orientation q and angular velocity w (base frame). The error state

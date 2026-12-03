@@ -15,6 +15,12 @@ hand_estimator:
       initial_velocity: 1.0        # m/s, standard deviation at start
       gate: 16.27                  # chi-square 3 DoF 99.9 %; 0 = no gate
       max_rejections: 3            # rejected in a row -> restart (a real jump, not an outlier)
+      # Anticipation v2: imm = interacting multiple model, constant velocity + still (the velocity
+      # settles to 0 at rest; ~/motion publishes the still probability). cv = v1.
+      model: cv
+      still_position_noise: 0.0001  # m^2/s, still model: position random walk (drift ~1 cm/s^0.5)
+      still_velocity_noise: 0.01    # m/s, still model: velocity allowed per step
+      switch_rate: 2.0              # 1/s, Markov switching rate between the models
     orientation:
       process_noise: 0.3           # rad^2/s^3; tuned on N4 (0.5 deg noise)
       measurement_noise: 0.0087    # rad, per axis (0.5 deg)

@@ -1,5 +1,6 @@
 #include "fer_handover/core/kalman.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
@@ -185,6 +186,178 @@ Eigen::Matrix3d PositionKalman::predict_covariance(double horizon) const
 {
   const Matrix6 F = transition(horizon);
   const Matrix6 P = F * P_ * F.transpose() + process_noise(s_.process_noise, horizon);
+  return P.block<3, 3>(0, 0);
+}
+
+// ---------------------------------------------------------------------------------- PositionImm
+
+void ImmSettings::validate() const
+{
+  moving.validate();
+  const auto ok = [](double v) { return std::isfinite(v) && v >= 0.0; };
+  if (!ok(still_position_noise) || !ok(still_velocity_noise) || !ok(switch_rate))
+  {
+    throw std::invalid_argument("IMM settings must be finite and >= 0");
+  }
+}
+
+PositionImm::PositionImm(const ImmSettings & settings) : s_(settings)
+{
+  s_.validate();
+  reset();
+}
+
+void PositionImm::reset()
+{
+  initialised_ = false;
+  rejections_ = 0;
+  t_ = 0.0;
+  for (int j = 0; j < 2; ++j)
+  {
+    x_[j].setZero();
+    Px_[j] = initial_covariance(s_.moving);
+  }
+  mu_[0] = mu_[1] = 0.5;
+  combine();
+}
+
+void PositionImm::combine()
+{
+  const Eigen::Matrix<double, 6, 1> x = mu_[0] * x_[0] + mu_[1] * x_[1];
+  Matrix6 P = Matrix6::Zero();
+  for (int j = 0; j < 2; ++j)
+  {
+    const Eigen::Matrix<double, 6, 1> d = x_[j] - x;
+    P += mu_[j] * (Px_[j] + d * d.transpose());
+  }
+  p_ = x.head<3>();
+  v_ = x.tail<3>();
+  P_ = 0.5 * (P + P.transpose());
+}
+
+Innovation PositionImm::update(double t, const Eigen::Vector3d & z)
+{
+  Innovation out;
+  const double vs = s_.still_velocity_noise;
+  const auto start = [&]()
+  {
+    reset();
+    for (int j = 0; j < 2; ++j)
+    {
+      x_[j].head<3>() = z;
+    }
+    Px_[1].block<3, 3>(3, 3) = vs * vs * Eigen::Matrix3d::Identity();
+    t_ = t;
+    initialised_ = true;
+    combine();
+  };
+  if (!initialised_)
+  {
+    start();
+    out.accepted = true;
+    return out;
+  }
+  if (!(t > t_))
+  {
+    return out;
+  }
+  const double dt = t - t_;
+
+  // Mixing with the Markov switching probabilities.
+  const double ps = 1.0 - std::exp(-s_.switch_rate * dt);
+  const double Pi[2][2] = {{1.0 - ps, ps}, {ps, 1.0 - ps}};
+  double c[2];
+  Eigen::Matrix<double, 6, 1> x0[2];
+  Matrix6 P0[2];
+  for (int j = 0; j < 2; ++j)
+  {
+    c[j] = std::max(Pi[0][j] * mu_[0] + Pi[1][j] * mu_[1], 1e-12);
+    x0[j].setZero();
+    for (int i = 0; i < 2; ++i)
+    {
+      x0[j] += Pi[i][j] * mu_[i] / c[j] * x_[i];
+    }
+    P0[j].setZero();
+    for (int i = 0; i < 2; ++i)
+    {
+      const Eigen::Matrix<double, 6, 1> d = x_[i] - x0[j];
+      P0[j] += Pi[i][j] * mu_[i] / c[j] * (Px_[i] + d * d.transpose());
+    }
+  }
+
+  // Model-conditioned prediction: 0 constant velocity, 1 still (velocity 0, position random walk).
+  Eigen::Matrix<double, 6, 1> xp[2];
+  Matrix6 Pp[2];
+  const Matrix6 F = transition(dt);
+  xp[0] = F * x0[0];
+  Pp[0] = F * P0[0] * F.transpose() + process_noise(s_.moving.process_noise, dt);
+  Matrix6 Fs = Matrix6::Identity();
+  Fs.block<3, 3>(3, 3).setZero();
+  xp[1] = Fs * x0[1];
+  Pp[1] = Fs * P0[1] * Fs.transpose();
+  Pp[1].block<3, 3>(0, 0) += s_.still_position_noise * dt * Eigen::Matrix3d::Identity();
+  Pp[1].block<3, 3>(3, 3) += vs * vs * Eigen::Matrix3d::Identity();
+
+  // Innovations; the gate rejects only what every model finds an outlier.
+  const double r = s_.moving.measurement_noise;
+  const Eigen::Matrix3d R = r * r * Eigen::Matrix3d::Identity();
+  Eigen::Matrix3d S[2];
+  Eigen::Vector3d y[2];
+  double nis[2];
+  for (int j = 0; j < 2; ++j)
+  {
+    S[j] = Pp[j].block<3, 3>(0, 0) + R;
+    y[j] = z - xp[j].head<3>();
+    nis[j] = y[j].dot(S[j].ldlt().solve(y[j]));
+  }
+  const int likely = c[0] >= c[1] ? 0 : 1;
+  out.nis = std::min(nis[0], nis[1]);
+  out.residual = y[likely];
+  if (s_.moving.gate > 0.0 && out.nis > s_.moving.gate)
+  {
+    if (s_.moving.max_rejections > 0 && ++rejections_ >= s_.moving.max_rejections)
+    {
+      start();  // the target really moved: start again from here
+      out.restarted = true;
+      out.accepted = true;
+    }
+    return out;
+  }
+  rejections_ = 0;
+
+  // Model-conditioned update and likelihoods.
+  double logl[2];
+  for (int j = 0; j < 2; ++j)
+  {
+    const Eigen::LDLT<Eigen::Matrix3d> ldlt(S[j]);
+    const Eigen::Matrix<double, 6, 3> PHt = Pp[j].block<6, 3>(0, 0);
+    const Eigen::Matrix<double, 6, 3> K = ldlt.solve(PHt.transpose()).transpose();
+    x_[j] = xp[j] + K * y[j];
+    Matrix6 IKH = Matrix6::Identity();
+    IKH.block<6, 3>(0, 0) -= K;
+    Px_[j] = IKH * Pp[j] * IKH.transpose() + K * R * K.transpose();
+    Px_[j] = 0.5 * (Px_[j] + Px_[j].transpose());
+    logl[j] = -0.5 * nis[j] - 0.5 * std::log(std::max(S[j].determinant(), 1e-300));
+  }
+  const double m = std::max(logl[0], logl[1]);
+  const double w0 = c[0] * std::exp(logl[0] - m);
+  const double w1 = c[1] * std::exp(logl[1] - m);
+  // A small floor keeps either model able to win back quickly.
+  constexpr double FLOOR = 1e-4;
+  mu_[0] = std::clamp(w0 / (w0 + w1), FLOOR, 1.0 - FLOOR);
+  mu_[1] = 1.0 - mu_[0];
+  t_ = t;
+  combine();
+  out.accepted = true;
+  return out;
+}
+
+Eigen::Vector3d PositionImm::predict(double horizon) const { return p_ + horizon * v_; }
+
+Eigen::Matrix3d PositionImm::predict_covariance(double horizon) const
+{
+  const Matrix6 F = transition(horizon);
+  const Matrix6 P = F * P_ * F.transpose() + process_noise(s_.moving.process_noise, horizon);
   return P.block<3, 3>(0, 0);
 }
 
