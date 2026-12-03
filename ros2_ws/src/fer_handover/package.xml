@@ -24,6 +24,13 @@
 
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>fer_hand_mjc</exec_depend>
+  <exec_depend>fer_interfaces</exec_depend>
+  <exec_depend>fer_moveit</exec_depend>
+  <exec_depend>fer_ros2_bringup</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
+  <exec_depend>rclpy</exec_depend>
 
   <test_depend>ament_cmake_gtest</test_depend>
   <test_depend>ament_cmake_clang_format</test_depend>

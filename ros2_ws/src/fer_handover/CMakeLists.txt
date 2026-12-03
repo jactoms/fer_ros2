@@ -53,6 +53,7 @@ ament_target_dependencies(handover_settled ${node_dependencies} std_srvs)
 
 install(TARGETS hand_estimator hand_faults handover_target handover_settled
   DESTINATION lib/${PROJECT_NAME})
+install(PROGRAMS scripts/handover_demo.py DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY config launch DESTINATION share/${PROJECT_NAME})
 
 if(BUILD_TESTING)

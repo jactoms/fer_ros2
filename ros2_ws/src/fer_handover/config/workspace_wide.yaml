@@ -1,0 +1,9 @@
+# Wide workspace overlay for handover_target (load after hand_estimator.yaml); Follow needs the same
+# box and reach limit (fer_moveit follow_workspace_*; handover_demo.launch.py workspace:=wide sets
+# both). Box x 0.30-0.70, y +-0.35, z 0.22-0.65 m cut by the reach limit (IK map, 3 Dec).
+handover_target:
+  ros__parameters:
+    workspace_min: [0.30, -0.35, 0.22]
+    workspace_max: [0.70, 0.35, 0.65]
+    workspace_reach_center: [0.0, 0.0, 0.123]
+    workspace_reach_radius: 0.77
