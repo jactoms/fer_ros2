@@ -223,7 +223,16 @@ MuJoCo.
    the target's angular velocity ω_goal (same estimate on its orientation) are fed forward only
    while the target is fresh:
    in full for `follow_velocity_hold`, then faded to 0 over `follow_velocity_fade`. A tracker
-   that stops sending does not carry the TCP on.
+   that stops sending does not carry the TCP on. **Feed-forward only behind the goal**
+   (`follow_feedforward_ahead_band` > 0, default 0 = off): v_goal is weighted by
+   `feedforward_weight()`: with a = (TCP − goal)·v_goal/|v_goal| the TCP's lead along the goal's
+   motion, weight 1 for a ≤ 0, 1 − a/band up to the band, 0 beyond; faded in over goal speeds
+   0 … `follow_feedforward_ahead_min_speed`. A hand that comes towards the TCP (e.g. enters the box
+   from the side at speed and passes the held TCP) is then met instead of copied: R7 sideways
+   overshoot 148–177 → 17–33 mm with 0.03 m, and the gripper arrives sooner in most reaches
+   (median 0.75 → 0.42 s), because the copied velocity pulled it the wrong way while the hand
+   approached. Cost: an aborted reach (W1) runs 29–37 instead of 21–30 mm past its turning point.
+   The demo launch of `fer_handover` switches it on; the server warns `NON-DEFAULT` when it is on.
 4. Servo: twist → joint step, with its collision check and singularity slow-down / stop
    (`moveit_servo.lower_singularity_threshold`, `hard_stop_singularity_threshold`).
 5. **Posture term** (`follow_posture_gain` > 0): a null-space joint velocity
@@ -336,6 +345,8 @@ Follow (`/motion/follow`):
 | `follow_velocity_hold`, `follow_velocity_fade` | 0.05 s, 0.05 s | feedforward in full while the newest target sample is this old, then faded to 0 |
 | `follow_feedback_period` | 0.1 s | feedback rate |
 | `follow_workspace_min`, `follow_workspace_max` | [0.25, −0.30, 0.25], [0.60, 0.30, 0.50] m | box in `base` the goal is kept in |
+| `follow_workspace_reach_center`, `follow_workspace_reach_radius` | [0, 0, 0.123] m, 0 | optional reach limit: the goal must also lie within the radius of the centre (0 = off). With the gripper down the reachable space is a dome; the wide box x 0.30–0.70, y ±0.35, z 0.22–0.65 m needs radius 0.77 |
+| `follow_feedforward_ahead_band`, `follow_feedforward_ahead_min_speed` | 0 (off), 0.05 m/s | feed-forward only behind the goal (step 3); 0.03 m tested |
 | `follow_halt_timeout` | 1.0 s | halt watchdog |
 | `follow_stall_window`, `follow_stall_min_speed`, `follow_stall_ratio`, `follow_stall_timeout` | 0.5 s, 0.03 m/s, 0.2, 1.5 s | stall watchdog |
 | `follow_shaping_profile` | `conservative` | profile name, or `off`; used on the real robot and whenever the next one does not apply |
@@ -382,7 +393,8 @@ domain on localhost.
   `cartesian_limits.yaml` is sized for poses near `ready`. Close to a singularity even a
   slow straight line can end `NO_PATH`.
 - Follow tracks the position only; the orientation stays as at goal start.
-- Follow's workspace box is fixed by parameters, not derived from the robot's reach.
+- Follow's workspace box is fixed by parameters, not derived from the robot's reach (the optional
+  reach sphere only cuts its corners).
 - The joint-limit guard acts only with shaping; with `follow_shaping_profile: off` Servo's own
   joint-bound halt is the only position limit.
 - In MuJoCo the measured joint state reaches the controller in bursts, which shows up as

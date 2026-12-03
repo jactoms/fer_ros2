@@ -1,4 +1,4 @@
-# L1 (campaign scenario, not in the repo): the hand slides 20 cm sideways while presenting, then
+# L1 (campaign scenario): the hand slides 20 cm sideways while presenting, then
 # stops: the position counterpart of N4's deliberate turn (same law: feed-forward + gain).
 name: L1_shift
 class: N
