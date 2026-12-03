@@ -35,6 +35,13 @@ fer_moveit_motion_server:
     follow_stop_acceleration: -1.0      # m/s², -1 = from the profile
     follow_stop_rotation_acceleration: -1.0  # rad/s², -1 = from the profile
     follow_stop_delay: 0.12             # s, reaction delay of the loop (measured in MuJoCo)
+    # Feed-forward only behind the goal: while the TCP is ahead of the goal along the goal's
+    # direction of motion (the hand comes towards it, e.g. from the side and past it), the goal
+    # velocity is scaled down to 0 over this much lead; the correction towards the goal stays.
+    # Without it the TCP copies the hand's velocity and runs past where the hand stops (R7:
+    # 15 cm sideways, wp2_runs/2026-12-03_workspace). 0 = off (the law as before).
+    follow_feedforward_ahead_band: 0.0  # m, 0 = off
+    follow_feedforward_ahead_min_speed: 0.05  # m/s, the rule fades in over goal speeds 0 .. this
     follow_velocity_time_constant: 0.05 # s, low-pass of the target velocity estimate
     # Target velocity fed forward in full while the newest target sample is at most
     # follow_velocity_hold old, then faded to 0 over follow_velocity_fade (a tracker that stopped

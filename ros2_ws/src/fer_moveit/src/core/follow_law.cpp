@@ -83,6 +83,22 @@ double stoppable_speed(double distance, double acceleration, double delay)
   return acceleration * (-d + std::sqrt(d * d + 2.0 * distance / acceleration));
 }
 
+double feedforward_weight(
+  const Eigen::Vector3d & tcp, const Eigen::Vector3d & goal, const Eigen::Vector3d & goal_velocity,
+  const FollowGains & gains)
+{
+  const double speed = goal_velocity.norm();
+  if (gains.ahead_band <= 0.0 || speed <= 0.0)
+  {
+    return 1.0;
+  }
+  const double lead = (tcp - goal).dot(goal_velocity) / speed;
+  const double ahead = std::clamp(1.0 - lead / gains.ahead_band, 0.0, 1.0);
+  const double fade =
+    gains.ahead_min_speed > 0.0 ? std::min(1.0, speed / gains.ahead_min_speed) : 1.0;
+  return 1.0 - fade * (1.0 - ahead);
+}
+
 namespace
 {
 
@@ -123,7 +139,9 @@ Eigen::Matrix<double, 6, 1> follow_twist(
   const Eigen::Vector3d correction =
     distance > 0.0 ? Eigen::Vector3d(offset * (approach_speed(distance, gains) / distance))
                    : Eigen::Vector3d::Zero();
-  Eigen::Vector3d linear = goal_velocity + correction;
+  const double weight =
+    feedforward_weight(tcp.translation(), goal.translation(), goal_velocity, gains);
+  Eigen::Vector3d linear = weight * goal_velocity + correction;
   if (gains.stop_acceleration > 0.0 && distance > 0.0)
   {
     linear = limit_along(

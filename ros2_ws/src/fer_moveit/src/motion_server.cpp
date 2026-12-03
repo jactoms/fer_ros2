@@ -581,7 +581,9 @@ MotionServer::MotionServer(
     node->declare_parameter("follow_approach_acceleration", -1.0),
     node->declare_parameter("follow_stop_acceleration", -1.0),
     node->declare_parameter("follow_stop_rotation_acceleration", -1.0),
-    node->declare_parameter("follow_stop_delay", 0.12)},
+    node->declare_parameter("follow_stop_delay", 0.12),
+    node->declare_parameter("follow_feedforward_ahead_band", 0.0),
+    node->declare_parameter("follow_feedforward_ahead_min_speed", 0.05)},
   follow_velocity_time_constant_(node->declare_parameter("follow_velocity_time_constant", 0.05)),
   follow_velocity_fade_{
     node->declare_parameter("follow_velocity_hold", 0.05),
@@ -617,6 +619,12 @@ MotionServer::MotionServer(
       "follow_stop_acceleration and follow_stop_rotation_acceleration must be finite (< 0 = the "
       "shaping profile's, 0 = off) and follow_stop_delay >= 0");
   }
+  if (!(follow_gains_.ahead_band >= 0.0) || !(follow_gains_.ahead_min_speed >= 0.0))
+  {
+    throw std::invalid_argument(
+      "follow_feedforward_ahead_band and follow_feedforward_ahead_min_speed must be >= 0 (band 0 "
+      "= off)");
+  }
   const auto cap = [](double value, const char * unit)
   { return value > 0.0 ? std::to_string(value) + " " + unit : std::string("no cap"); };
   const double a = follow_gains_.approach_acceleration;
@@ -637,6 +645,14 @@ MotionServer::MotionServer(
     node->get_logger(), "follow: stop-safe %s / %s, reaction delay %.2f s",
     stop(follow_gains_.stop_acceleration, "m/s²").c_str(),
     stop(follow_gains_.stop_rotation_acceleration, "rad/s²").c_str(), follow_gains_.stop_delay);
+  if (follow_gains_.ahead_band > 0.0)
+  {
+    RCLCPP_WARN(
+      node->get_logger(),
+      "NON-DEFAULT follow: feed-forward only behind the goal, faded over %.3f m of lead (goal "
+      "speeds from %.3f m/s)",
+      follow_gains_.ahead_band, follow_gains_.ahead_min_speed);
+  }
 
   tf_buffer_ = std::make_shared<tf2_ros::Buffer>(node->get_clock());
   tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_, node);

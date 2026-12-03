@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <deque>
+#include <iostream>
 #include <stdexcept>
 
 #include "fer_moveit/core/follow_law.hpp"
@@ -402,6 +403,132 @@ TEST(FollowLaw, StopSafeKeepsADelayedAccelerationLimitedArmFromOvershootingAStop
   on.stop_delay = 0.12;
   const double without = run(off), with = run(on);
   EXPECT_GT(without, 0.04) << without;
+  EXPECT_LT(with, 0.02) << with;
+}
+
+TEST(FeedforwardWeight, OffByDefaultAndForAStillGoal)
+{
+  const FollowGains off;
+  EXPECT_EQ(
+    feedforward_weight({0.4, 0, 0.5}, {0.5, 0, 0.5}, Eigen::Vector3d(-0.5, 0, 0), off), 1.0);
+  FollowGains on;
+  on.ahead_band = 0.03;
+  EXPECT_EQ(feedforward_weight({0.4, 0, 0.5}, {0.5, 0, 0.5}, Eigen::Vector3d::Zero(), on), 1.0);
+}
+
+TEST(FeedforwardWeight, FullBehindTheGoalFadedOverTheBandAhead)
+{
+  FollowGains gains;
+  gains.ahead_band = 0.04;
+  const Eigen::Vector3d v(0.5, 0, 0);  // the goal moves in +x
+  // Behind (the TCP trails the goal) or level: the law as before.
+  EXPECT_EQ(feedforward_weight({0.30, 0, 0.5}, {0.40, 0, 0.5}, v, gains), 1.0);
+  EXPECT_EQ(feedforward_weight({0.40, 0.1, 0.5}, {0.40, 0, 0.5}, v, gains), 1.0);
+  // Ahead by half the band, by the band, by more: linear down to 0.
+  EXPECT_NEAR(feedforward_weight({0.42, 0, 0.5}, {0.40, 0, 0.5}, v, gains), 0.5, 1e-12);
+  EXPECT_NEAR(feedforward_weight({0.44, 0, 0.5}, {0.40, 0, 0.5}, v, gains), 0.0, 1e-12);
+  EXPECT_EQ(feedforward_weight({0.60, 0, 0.5}, {0.40, 0, 0.5}, v, gains), 0.0);
+  // Only the lead along the motion counts, not the distance across it.
+  EXPECT_NEAR(feedforward_weight({0.42, 0.2, 0.3}, {0.40, 0, 0.5}, v, gains), 0.5, 1e-12);
+}
+
+TEST(FeedforwardWeight, FadesInWithTheGoalSpeed)
+{
+  FollowGains gains;
+  gains.ahead_band = 0.03;
+  gains.ahead_min_speed = 0.05;
+  // Far ahead (rule weight 0): goal speed 0.025 m/s is half the fade-in speed -> 0.5.
+  EXPECT_NEAR(
+    feedforward_weight({0.6, 0, 0.5}, {0.4, 0, 0.5}, Eigen::Vector3d(0.025, 0, 0), gains), 0.5,
+    1e-12);
+  EXPECT_NEAR(
+    feedforward_weight({0.6, 0, 0.5}, {0.4, 0, 0.5}, Eigen::Vector3d(0.05, 0, 0), gains), 0.0,
+    1e-12);
+}
+
+TEST(FollowLaw, AheadBandLetsAnOncomingGoalComeInsteadOfRunningAway)
+{
+  // The goal is 10 cm ahead in +x and comes towards the TCP at 0.5 m/s. Copying its velocity
+  // moves the TCP away from it (-0.5 + 2 * 0.1 = -0.3 m/s); with the band only the correction
+  // towards it remains (+0.2 m/s).
+  FollowGains gains;
+  EXPECT_NEAR(
+    follow_twist(at(0.4, 0, 0.5), at(0.5, 0, 0.5), Eigen::Vector3d(-0.5, 0, 0), gains)(0), -0.3,
+    1e-12);
+  gains.ahead_band = 0.03;
+  EXPECT_NEAR(
+    follow_twist(at(0.4, 0, 0.5), at(0.5, 0, 0.5), Eigen::Vector3d(-0.5, 0, 0), gains)(0), 0.2,
+    1e-12);
+  // A goal that moves away from the TCP is fed forward as before.
+  EXPECT_NEAR(
+    follow_twist(at(0.4, 0, 0.5), at(0.5, 0, 0.5), Eigen::Vector3d(0.5, 0, 0), gains)(0), 0.7,
+    1e-12);
+}
+
+TEST(FollowLaw, AheadBandStopsASidewaysPassFromCarryingTheTcpPast)
+{
+  // R7 at 0.85 s (3 Dec): the hand target moves in +y at 0.86 m/s and is still 9 cm short of
+  // the TCP in y. Without the band the TCP moves +y, further past where the hand stops; with it
+  // the y velocity points back towards the goal.
+  FollowGains gains;
+  const Eigen::Vector3d v(0, 0.86, 0);
+  EXPECT_GT(follow_twist(at(0.35, 0.08, 0.47), at(0.45, -0.01, 0.41), v, gains)(1), 0.5);
+  gains.ahead_band = 0.03;
+  EXPECT_LT(follow_twist(at(0.35, 0.08, 0.47), at(0.45, -0.01, 0.41), v, gains)(1), 0.0);
+}
+
+TEST(FollowLaw, AheadBandKeepsADelayedArmFromRunningPastASidewaysReach)
+{
+  // R7 in 3-D: the goal comes from y = -0.40, outside the box (y >= -0.30), and stops at
+  // y = +0.10 (0.5 m, minimum jerk, 1 s), passing in front of a TCP at y = 0. Follow holds the
+  // TCP while the goal is outside, so the goal arrives at 0.6 m/s from behind the TCP. The arm
+  // follows the command 0.12 s late at up to 6 m/s² per axis; gains as in the simulation
+  // profile (approach 1.0, stop-safe 1.5 m/s², 0.12 s). Overshoot = how far the TCP runs past
+  // y = 0.10. This model gives 149 mm without the band; the simulation measured 148 mm (3 Dec).
+  const auto run = [](const FollowGains & gains)
+  {
+    const double dt = 0.002, delay = 0.12, accel = 6.0;
+    std::deque<Eigen::Vector3d> pending(
+      static_cast<std::size_t>(delay / dt), Eigen::Vector3d::Zero());
+    Eigen::Vector3d p(0.35, 0.0, 0.5), v = Eigen::Vector3d::Zero(), ff = v;
+    Eigen::Vector3d last(0.45, -0.40, 0.41), held = p;
+    double past = 0.0;
+    for (int k = 0; k < 2000; ++k)
+    {
+      const double u = std::clamp((k * dt - 0.5) / 1.0, 0.0, 1.0);
+      const Eigen::Vector3d goal(0.45, -0.40 + 0.5 * u * u * u * (10 - 15 * u + 6 * u * u), 0.41);
+      ff += dt / (0.05 + dt) * ((goal - last) / dt - ff);
+      last = goal;
+      const bool inside = goal.y() >= -0.30;
+      if (inside)
+      {
+        held = goal;
+      }
+      pending.push_back(follow_twist(
+                          at(p.x(), p.y(), p.z()), at(held.x(), held.y(), held.z()),
+                          inside ? ff : Eigen::Vector3d::Zero(), gains)
+                          .head<3>());
+      const Eigen::Vector3d want = pending.front();
+      pending.pop_front();
+      for (int i = 0; i < 3; ++i)
+      {
+        v(i) += std::clamp(want(i) - v(i), -accel * dt, accel * dt);
+      }
+      p += v * dt;
+      past = std::max(past, p.y() - 0.10);
+    }
+    return past;
+  };
+  FollowGains off;
+  off.approach_acceleration = 1.0;
+  off.stop_acceleration = 1.5;
+  off.stop_delay = 0.12;
+  FollowGains on = off;
+  on.ahead_band = 0.03;
+  const double without = run(off), with = run(on);
+  std::cout << "sideways pass: past " << without * 1000 << " mm without, " << with * 1000
+            << " mm with the band\n";
+  EXPECT_GT(without, 0.10) << without;
   EXPECT_LT(with, 0.02) << with;
 }
 

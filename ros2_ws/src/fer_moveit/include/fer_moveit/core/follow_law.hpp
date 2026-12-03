@@ -29,6 +29,14 @@ struct FollowGains
   double stop_acceleration{0.0};
   double stop_rotation_acceleration{0.0};  ///< rad/s², the same for the orientation; 0 = off
   double stop_delay{0.0};                  ///< s, reaction delay counted in the stopping distance
+  /// m, 0 = off. Feed-forward only for a goal the TCP is behind (feedforward_weight()): with
+  /// the TCP ahead of the goal along the goal's direction of motion, copying the goal's
+  /// velocity carries the TCP further away from where the goal is heading (a hand that comes
+  /// from the side and passes the TCP: R7, 15 cm past, 3 Dec). The goal velocity is scaled
+  /// down to 0 over this much lead; the correction towards the goal stays.
+  double ahead_band{0.0};
+  /// m/s, the rule fades in over goal speeds 0 .. this (a still goal has no direction).
+  double ahead_min_speed{0.05};
 };
 
 /// \brief Largest speed from which a TCP that reacts after \p delay and then brakes at
@@ -91,6 +99,17 @@ Eigen::Isometry3d follow_goal(
   const Eigen::Isometry3d & target, const Eigen::Matrix3d & target_start,
   const Eigen::Isometry3d & offset, const Eigen::Matrix3d & tcp_start, OrientationMode mode);
 
+/// \brief Weight (0..1) of the goal velocity fed forward to the TCP at \p tcp for a goal at
+/// \p goal moving at \p goal_velocity.
+///
+/// With a = (tcp - goal) . v / |v| the TCP's lead on the goal along its direction of motion:
+/// 1 for a <= 0 (the TCP is behind or level: unchanged law), 1 - a / ahead_band up to
+/// ahead_band, 0 beyond (the goal comes towards the TCP: wait for it instead of running ahead).
+/// Faded in over goal speeds 0 .. ahead_min_speed; 1 if ahead_band <= 0 (off).
+double feedforward_weight(
+  const Eigen::Vector3d & tcp, const Eigen::Vector3d & goal, const Eigen::Vector3d & goal_velocity,
+  const FollowGains & gains);
+
 /// \brief TCP velocity (base frame) that brings \p tcp to \p goal while the goal moves.
 ///
 /// linear  = goal_velocity + approach_speed(|goal - tcp|) * direction to the goal, capped at
@@ -99,9 +118,10 @@ Eigen::Isometry3d follow_goal(
 /// angular = goal_angular_velocity + rotation_gain * (rotation from tcp to goal as
 ///           axis * angle), capped at max_rotation_speed if > 0.
 /// The feedforwards goal_velocity and goal_angular_velocity keep the TCP up with a moving and
-/// turning goal instead of trailing it. With stop_acceleration (stop_rotation_acceleration) > 0
-/// the component towards the goal (about the error axis) is then cut to stoppable_speed() of
-/// the distance (angle), so the TCP can always stop before the goal's current pose.
+/// turning goal instead of trailing it; goal_velocity is weighted by feedforward_weight(). With
+/// stop_acceleration (stop_rotation_acceleration) > 0 the component towards the goal (about the
+/// error axis) is then cut to stoppable_speed() of the distance (angle), so the TCP can always
+/// stop before the goal's current pose.
 /// \return linear (m/s) then angular (rad/s).
 Eigen::Matrix<double, 6, 1> follow_twist(
   const Eigen::Isometry3d & tcp, const Eigen::Isometry3d & goal,
