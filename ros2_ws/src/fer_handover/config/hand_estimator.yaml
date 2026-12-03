@@ -119,3 +119,25 @@ handover_target:
     # along the fixed person_direction.
     retreat_reference: base
     person_direction: [1.0, 0.0, 0.0]   # robot -> person (x, y used)
+handover_settled:
+  ros__parameters:
+    # Success ("settled"): gripper within max_distance of the hand's goal point (hand + offset) and
+    # the hand moved at most max_motion within hold, for hold (recorded runs of 30 Nov, analysis of
+    # 1 Dec: 10 mm / 15 mm / 0.3 s; choose by the sweep, item I7). Measured to the filtered hand,
+    # not to Follow's target (frozen during a withdraw).
+    reference_frame: base
+    gripper_frame: fer_hand_tcp
+    pose_topic: /hand_estimator/pose
+    offset: [0.0, 0.0, 0.0]        # m, the Follow goal's offset
+    max_distance: 0.010            # m
+    max_motion: 0.015              # m
+    hold: 0.30                     # s
+    # auto: settled -> release signal; manual: the release signal comes from outside (the
+    # proposal's injectable black-box signal): ros2 topic pub --once /handover/release
+    # std_msgs/msg/Header "{frame_id: manual}"
+    release_source: auto
+    release_topic: /handover/release
+    # At most one release per handover. After a release the node re-arms by itself once the gripper
+    # is more than rearm_distance from the hand's goal point (the person took the object and left,
+    # or the arm went home); ~/reset re-arms at once. 0 = only ~/reset.
+    rearm_distance: 0.10           # m, 0 or > max_distance

@@ -16,6 +16,7 @@ find_package(Eigen3 REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(std_msgs REQUIRED)
+find_package(std_srvs REQUIRED)
 find_package(tf2 REQUIRED)
 find_package(tf2_ros REQUIRED)
 
@@ -25,6 +26,7 @@ add_library(handover_core STATIC
   src/core/fault_model.cpp
   src/core/target_provider.cpp
   src/core/reach_predictor.cpp
+  src/core/settled_detector.cpp
 )
 set_target_properties(handover_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(handover_core PUBLIC
@@ -45,7 +47,12 @@ add_executable(handover_target src/handover_target_node.cpp)
 target_link_libraries(handover_target handover_core)
 ament_target_dependencies(handover_target ${node_dependencies})
 
-install(TARGETS hand_estimator hand_faults handover_target DESTINATION lib/${PROJECT_NAME})
+add_executable(handover_settled src/handover_settled_node.cpp)
+target_link_libraries(handover_settled handover_core)
+ament_target_dependencies(handover_settled ${node_dependencies} std_srvs)
+
+install(TARGETS hand_estimator hand_faults handover_target handover_settled
+  DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY config launch DESTINATION share/${PROJECT_NAME})
 
 if(BUILD_TESTING)
@@ -67,6 +74,8 @@ if(BUILD_TESTING)
   target_link_libraries(test_imm handover_core)
   ament_add_gtest(test_reach_predictor test/test_reach_predictor.cpp)
   target_link_libraries(test_reach_predictor handover_core)
+  ament_add_gtest(test_settled_detector test/test_settled_detector.cpp)
+  target_link_libraries(test_settled_detector handover_core)
 endif()
 
 ament_export_dependencies(eigen3_cmake_module Eigen3)

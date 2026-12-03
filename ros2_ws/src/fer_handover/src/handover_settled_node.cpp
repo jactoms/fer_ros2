@@ -1,0 +1,169 @@
+// handover_settled: reports when the handover has reached its goal (core/settled_detector) and,
+// with release_source auto, turns that into the release signal.
+//
+// Reads the estimated hand (hand_estimator ~/pose) and the gripper (TF <reference_frame> ->
+// <gripper_frame>), and publishes:
+//   ~/state            std_msgs/Float64MultiArray  [t, settled (0/1), distance, motion, streak]
+//   <release_topic>    std_msgs/Header  once per success (release_source auto): stamp = the hand
+//                      sample's stamp, frame_id = "auto". With release_source manual nothing is
+//                      published here: the release signal comes from outside (a person, a test
+//                      driver, later a force sensor), as the proposal's injectable black-box signal:
+//                      ros2 topic pub --once /handover/release std_msgs/msg/Header "{frame_id: manual}"
+// At most one release per handover: after a release the node re-arms by itself once the gripper is
+// more than rearm_distance from the hand's goal point (core ReleaseLatch), so consecutive handovers
+// need no reset. ~/reset (std_srvs/Trigger) re-arms at once; rearm_distance 0 = only ~/reset.
+
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "fer_handover/core/settled_detector.hpp"
+#include "geometry_msgs/msg/pose_with_covariance_stamped.hpp"
+#include "rclcpp/rclcpp.hpp"
+#include "std_msgs/msg/float64_multi_array.hpp"
+#include "std_msgs/msg/header.hpp"
+#include "std_srvs/srv/trigger.hpp"
+#include "tf2/exceptions.h"
+#include "tf2_ros/buffer.hpp"
+#include "tf2_ros/transform_listener.hpp"
+
+namespace fer_handover
+{
+
+class HandoverSettled : public rclcpp::Node
+{
+public:
+  HandoverSettled()
+  : rclcpp::Node("handover_settled"),
+    reference_(declare_parameter("reference_frame", std::string("base"))),
+    gripper_frame_(declare_parameter("gripper_frame", std::string("fer_hand_tcp"))),
+    detector_(read_settings()),
+    latch_(declare_parameter("rearm_distance", 0.10)),
+    tf_buffer_(get_clock()),
+    tf_listener_(tf_buffer_)
+  {
+    const std::string source = declare_parameter("release_source", std::string("auto"));
+    if (source != "auto" && source != "manual")
+    {
+      throw std::invalid_argument("handover_settled: release_source must be auto or manual");
+    }
+    auto_release_ = source == "auto";
+    const auto pose_topic = declare_parameter("pose_topic", std::string("/hand_estimator/pose"));
+    const auto release_topic = declare_parameter("release_topic", std::string("/handover/release"));
+    state_pub_ = create_publisher<std_msgs::msg::Float64MultiArray>("~/state", 50);
+    release_pub_ = create_publisher<std_msgs::msg::Header>(release_topic, 10);
+    pose_sub_ = create_subscription<geometry_msgs::msg::PoseWithCovarianceStamped>(
+      pose_topic, 20,
+      [this](geometry_msgs::msg::PoseWithCovarianceStamped::ConstSharedPtr msg) { step(*msg); });
+    reset_srv_ = create_service<std_srvs::srv::Trigger>(
+      "~/reset",
+      [this](
+        const std::shared_ptr<std_srvs::srv::Trigger::Request>,
+        std::shared_ptr<std_srvs::srv::Trigger::Response> response)
+      {
+        detector_.reset();
+        latch_.reset();
+        response->success = true;
+        response->message = "settled detector reset";
+      });
+    const SettledSettings & s = detector_.settings();
+    RCLCPP_INFO(
+      get_logger(),
+      "handover_settled: %s vs %s; settled = within %.3f m of hand + offset [%.3f %.3f %.3f], hand "
+      "moved <= %.3f m, for %.2f s; release source %s on %s, re-armed beyond %.3f m",
+      pose_topic.c_str(), gripper_frame_.c_str(), s.max_distance, s.offset.x(), s.offset.y(),
+      s.offset.z(), s.max_motion, s.hold, source.c_str(), release_topic.c_str(),
+      get_parameter("rearm_distance").as_double());
+    if (const double r = get_parameter("rearm_distance").as_double();
+        r > 0.0 && r <= s.max_distance)
+    {
+      throw std::invalid_argument("handover_settled: rearm_distance must be 0 or > max_distance");
+    }
+  }
+
+private:
+  SettledSettings read_settings()
+  {
+    SettledSettings s;
+    s.max_distance = declare_parameter("max_distance", s.max_distance);
+    s.max_motion = declare_parameter("max_motion", s.max_motion);
+    s.hold = declare_parameter("hold", s.hold);
+    const auto o = declare_parameter("offset", std::vector<double>{0.0, 0.0, 0.0});
+    if (o.size() != 3)
+    {
+      throw std::invalid_argument("handover_settled: offset needs 3 values");
+    }
+    s.offset = {o[0], o[1], o[2]};
+    s.validate();
+    return s;
+  }
+
+  void step(const geometry_msgs::msg::PoseWithCovarianceStamped & msg)
+  {
+    geometry_msgs::msg::TransformStamped tr;
+    try
+    {
+      tr = tf_buffer_.lookupTransform(reference_, gripper_frame_, tf2::TimePointZero);
+    }
+    catch (const tf2::TransformException &)
+    {
+      return;
+    }
+    const double t = rclcpp::Time(msg.header.stamp).seconds();
+    const auto & p = msg.pose.pose.position;
+    const auto & o = msg.pose.pose.orientation;
+    const auto & g = tr.transform.translation;
+    const Settled out = detector_.update(
+      t, Eigen::Vector3d(p.x, p.y, p.z), Eigen::Quaterniond(o.w, o.x, o.y, o.z),
+      Eigen::Vector3d(g.x, g.y, g.z));
+    std_msgs::msg::Float64MultiArray state;
+    state.data = {t, out.settled ? 1.0 : 0.0, out.distance, out.motion, out.streak};
+    state_pub_->publish(state);
+    const bool was_armed = latch_.armed();
+    const bool release_now = latch_.update(out);
+    if (!was_armed && latch_.armed())
+    {
+      RCLCPP_INFO(
+        get_logger(), "handover_settled: re-armed (gripper %.0f mm from the goal)",
+        out.distance * 1000.0);
+    }
+    if (out.rising)
+    {
+      RCLCPP_INFO(
+        get_logger(),
+        "handover_settled: settled (gripper %.1f mm from the goal, hand moved %.1f mm)",
+        out.distance * 1000.0, out.motion * 1000.0);
+    }
+    if (release_now && auto_release_)
+    {
+      std_msgs::msg::Header release;
+      release.stamp = msg.header.stamp;
+      release.frame_id = "auto";
+      release_pub_->publish(release);
+      RCLCPP_INFO(get_logger(), "handover_settled: release signal sent (auto)");
+    }
+  }
+
+  std::string reference_, gripper_frame_;
+  SettledDetector detector_;
+  ReleaseLatch latch_;
+  tf2_ros::Buffer tf_buffer_;
+  tf2_ros::TransformListener tf_listener_;
+  bool auto_release_{true};
+  rclcpp::Publisher<std_msgs::msg::Float64MultiArray>::SharedPtr state_pub_;
+  rclcpp::Publisher<std_msgs::msg::Header>::SharedPtr release_pub_;
+  rclcpp::Subscription<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr pose_sub_;
+  rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr reset_srv_;
+};
+
+}  // namespace fer_handover
+
+int main(int argc, char ** argv)
+{
+  rclcpp::init(argc, argv);
+  rclcpp::spin(std::make_shared<fer_handover::HandoverSettled>());
+  rclcpp::shutdown();
+  return 0;
+}
