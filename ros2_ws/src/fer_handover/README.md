@@ -202,6 +202,38 @@ launch files are unchanged. The idle simulation uses 3.8 instead of 8.4 cores; 5
 both setups agreed within the run-to-run noise. The real robot publishes joint states at 30 Hz
 anyway.
 
+## On the real robot (`handover_robot.launch.py`)
+
+The robot (`fer_manipulation.launch.py`, every argument forwarded, `hardware:=real` by default)
+and, per `stage`, what that stage needs. Nothing moves at start: the launch prints the operator's
+goals for the stage (home, Follow, start the hand, manual release, `ros2 bag record`), and Ctrl+C
+on a sent goal cancels it.
+
+```bash
+ros2 launch fer_handover handover_robot.launch.py robot_ip:=<FCI address> stage:=B
+```
+
+| Stage | Adds | Follow `target_frame` |
+|---|---|---|
+| `A` | robot only; home | — |
+| `B` | static TF `static_goal` at `static_goal_xyz` in `base` | `static_goal` |
+| `C` | scenario hand without MuJoCo (`backend:=kinematic`, waits for `/hand_mjc/start`), estimator, target, success detector; nobody within reach | `handover_target` |
+| `D` | robot only, standing still; the tracker publishes TF `base → hand`; record | — |
+| `E` | estimator, target, success detector on the tracker's hand | `hand_filtered` |
+| `F` | as `E` (anticipation v1) | `handover_target` |
+
+The robot setup, each difference from the package defaults logged as a `NON-DEFAULT` warning:
+shaping profile `conservative`, also in MuJoCo (a rehearsal moves as the robot will); feed-forward
+ahead band off; workspace box and speed cap as in the package; `retreat_reference:=person` with
+`person_direction` (measured where the person stands); no fault injector; anticipation v1;
+orientation HOLD unless `orientation_mode:=full`; `release_source:=auto`, `manual` as the
+fallback. The printed goals use `speed_scaling` 0.2 and `home_speed_scaling` 0.1. The release
+signal ends the handover; it does not open the gripper. `robot:=false` starts only the stage's
+nodes, for a robot started elsewhere (its motion server keeps its own parameters). The setup of
+each run is written to the launch log folder (`handover_robot_setup.yaml`).
+`hardware:=mock arm_control_type:=position hand_control_type:=position` checks the launch without
+the robot; `hardware:=mujoco` rehearses a stage in the simulation.
+
 ## Tests
 
 `test_kalman` (initialisation, constant velocity through noise, better than the finite
