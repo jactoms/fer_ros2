@@ -1,7 +1,7 @@
 // handover_settled: reports when the handover has reached its goal (core/settled_detector) and,
 // with release_source auto, turns that into the release signal.
 //
-// Reads the estimated hand (hand_estimator ~/pose) and the gripper (TF <reference_frame> ->
+// Reads the estimated hand (hand_estimator ~/odometry, its pose) and the gripper (TF <reference_frame> ->
 // <gripper_frame>), and publishes:
 //   ~/state            std_msgs/Float64MultiArray  [t, settled (0/1), distance, motion, streak]
 //   <release_topic>    std_msgs/Header  once per success (release_source auto): stamp = the hand
@@ -20,7 +20,7 @@
 #include <vector>
 
 #include "fer_handover/core/settled_detector.hpp"
-#include "geometry_msgs/msg/pose_with_covariance_stamped.hpp"
+#include "nav_msgs/msg/odometry.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "std_msgs/msg/float64_multi_array.hpp"
 #include "std_msgs/msg/header.hpp"
@@ -50,13 +50,13 @@ public:
       throw std::invalid_argument("handover_settled: release_source must be auto or manual");
     }
     auto_release_ = source == "auto";
-    const auto pose_topic = declare_parameter("pose_topic", std::string("/hand_estimator/pose"));
+    const auto pose_topic =
+      declare_parameter("odometry_topic", std::string("/hand_estimator/odometry"));
     const auto release_topic = declare_parameter("release_topic", std::string("/handover/release"));
     state_pub_ = create_publisher<std_msgs::msg::Float64MultiArray>("~/state", 50);
     release_pub_ = create_publisher<std_msgs::msg::Header>(release_topic, 10);
-    pose_sub_ = create_subscription<geometry_msgs::msg::PoseWithCovarianceStamped>(
-      pose_topic, 20,
-      [this](geometry_msgs::msg::PoseWithCovarianceStamped::ConstSharedPtr msg) { step(*msg); });
+    pose_sub_ = create_subscription<nav_msgs::msg::Odometry>(
+      pose_topic, 20, [this](nav_msgs::msg::Odometry::ConstSharedPtr msg) { step(*msg); });
     reset_srv_ = create_service<std_srvs::srv::Trigger>(
       "~/reset",
       [this](
@@ -100,7 +100,7 @@ private:
     return s;
   }
 
-  void step(const geometry_msgs::msg::PoseWithCovarianceStamped & msg)
+  void step(const nav_msgs::msg::Odometry & msg)
   {
     geometry_msgs::msg::TransformStamped tr;
     try
@@ -154,7 +154,7 @@ private:
   bool auto_release_{true};
   rclcpp::Publisher<std_msgs::msg::Float64MultiArray>::SharedPtr state_pub_;
   rclcpp::Publisher<std_msgs::msg::Header>::SharedPtr release_pub_;
-  rclcpp::Subscription<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr pose_sub_;
+  rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr pose_sub_;
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr reset_srv_;
 };
 

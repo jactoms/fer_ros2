@@ -37,6 +37,7 @@ hand alone, or with the real robot). With `use_sim_time` the hand waits at rest 
 | Interface | Type | Content |
 |---|---|---|
 | `/hand_mjc/position` | `geometry_msgs/PointStamped` (pub, 100 Hz) | Hand centre, `frame_id: world` |
+| `/hand_mjc/pose` | `geometry_msgs/PoseWithCovarianceStamped` (pub, 100 Hz) | The hand pose as a tracker measurement (`frame_id: world`, covariance 0: exact): what `fer_handover`'s estimator and fault injector read |
 | `/hand_mjc/marker` | `visualization_msgs/Marker` (pub, 10 Hz) | The hand with its MuJoCo shapes and colour (one marker per geom: the block), locked to the `hand` TF frame so RViz draws it exactly where TF is; shown in the robot RViz (`fer_moveit/rviz/moveit_conf.rviz`) and the hand RViz |
 | TF `world → hand` | tf | The hand pose: position and orientation |
 | TF `base → world` | tf_static | From the launch file (`parent_frame`, identity): links the hand to the robot's TF tree, so `/motion/follow` and the robot RViz see `hand`. On the real robot the tracker's calibrated camera pose takes this place |

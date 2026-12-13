@@ -1,23 +1,19 @@
-// hand_faults: test tool that turns a clean hand frame into a faulty tracker frame.
+// hand_faults: test tool that turns clean hand measurements into a faulty tracker's.
 //
-// Reads TF <reference_frame> -> <input_frame> (the simulated hand) and republishes every new
-// sample as TF <reference_frame> -> <output_frame> with the same stamp, after core/fault_model:
-// white noise, dropouts (no samples for dropout_duration), single outliers. No latency.
+// Reads <input_topic> (geometry_msgs/PoseWithCovarianceStamped, the simulated hand) and
+// republishes every new sample on <output_topic> with the same stamp and frame, after
+// core/fault_model: white noise, dropouts (no samples for dropout_duration), single outliers. No
+// latency. The output covariance is the noise's (position_noise², orientation_noise²).
 // ~/fault (std_msgs/Float64MultiArray [t, published, outlier]) records what was done to each
 // sample, as ground truth for the analysis.
 
-#include <chrono>
 #include <memory>
 #include <string>
 
 #include "fer_handover/core/fault_model.hpp"
-#include "geometry_msgs/msg/transform_stamped.hpp"
+#include "geometry_msgs/msg/pose_with_covariance_stamped.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "std_msgs/msg/float64_multi_array.hpp"
-#include "tf2/exceptions.h"
-#include "tf2_ros/buffer.hpp"
-#include "tf2_ros/transform_broadcaster.hpp"
-#include "tf2_ros/transform_listener.hpp"
 
 namespace fer_handover
 {
@@ -47,22 +43,16 @@ class HandFaults : public rclcpp::Node
 public:
   HandFaults()
   : rclcpp::Node("hand_faults"),
-    reference_(declare_parameter("reference_frame", std::string("base"))),
-    input_(declare_parameter("input_frame", std::string("hand"))),
-    output_(declare_parameter("output_frame", std::string("hand_noisy"))),
+    input_(declare_parameter("input_topic", std::string("/hand/pose"))),
+    output_(declare_parameter("output_topic", std::string("/hand_noisy/pose"))),
     settings_(read_settings(*this)),
-    faults_(settings_),
-    tf_buffer_(get_clock()),
-    tf_listener_(tf_buffer_),
-    broadcaster_(*this)
+    faults_(settings_)
   {
-    const double rate = declare_parameter("rate", 200.0);
-    if (!(rate > 0.0))
-    {
-      throw std::invalid_argument("hand_faults: rate must be > 0");
-    }
     fault_pub_ = create_publisher<std_msgs::msg::Float64MultiArray>("~/fault", 50);
-    timer_ = create_timer(std::chrono::duration<double>(1.0 / rate), [this] { step(); });
+    output_pub_ = create_publisher<geometry_msgs::msg::PoseWithCovarianceStamped>(output_, 50);
+    input_sub_ = create_subscription<geometry_msgs::msg::PoseWithCovarianceStamped>(
+      input_, 50,
+      [this](geometry_msgs::msg::PoseWithCovarianceStamped::ConstSharedPtr msg) { step(*msg); });
     RCLCPP_INFO(
       get_logger(),
       "hand_faults: %s -> %s; noise %.4g m / %.4g rad, dropouts %.3g/s x %.2f s, outliers "
@@ -73,17 +63,8 @@ public:
   }
 
 private:
-  void step()
+  void step(const geometry_msgs::msg::PoseWithCovarianceStamped & in)
   {
-    geometry_msgs::msg::TransformStamped in;
-    try
-    {
-      in = tf_buffer_.lookupTransform(reference_, input_, tf2::TimePointZero);
-    }
-    catch (const tf2::TransformException &)
-    {
-      return;
-    }
     const double t = rclcpp::Time(in.header.stamp).seconds();
     if (t == 0.0 || (have_last_ && !(t > last_stamp_)))
     {
@@ -91,10 +72,10 @@ private:
     }
     have_last_ = true;
     last_stamp_ = t;
-    const auto & tr = in.transform.translation;
-    const auto & ro = in.transform.rotation;
-    const auto s = faults_.apply(
-      t, Eigen::Vector3d(tr.x, tr.y, tr.z), Eigen::Quaterniond(ro.w, ro.x, ro.y, ro.z));
+    const auto & p = in.pose.pose.position;
+    const auto & o = in.pose.pose.orientation;
+    const auto s =
+      faults_.apply(t, Eigen::Vector3d(p.x, p.y, p.z), Eigen::Quaterniond(o.w, o.x, o.y, o.z));
     std_msgs::msg::Float64MultiArray fault;
     fault.data = {t, s.publish ? 1.0 : 0.0, s.outlier ? 1.0 : 0.0};
     fault_pub_->publish(fault);
@@ -102,28 +83,31 @@ private:
     {
       return;
     }
-    geometry_msgs::msg::TransformStamped out;
-    out.header.stamp = in.header.stamp;
-    out.header.frame_id = reference_;
-    out.child_frame_id = output_;
-    out.transform.translation.x = s.position.x();
-    out.transform.translation.y = s.position.y();
-    out.transform.translation.z = s.position.z();
-    out.transform.rotation.x = s.orientation.x();
-    out.transform.rotation.y = s.orientation.y();
-    out.transform.rotation.z = s.orientation.z();
-    out.transform.rotation.w = s.orientation.w();
-    broadcaster_.sendTransform(out);
+    geometry_msgs::msg::PoseWithCovarianceStamped out;
+    out.header = in.header;
+    out.pose.pose.position.x = s.position.x();
+    out.pose.pose.position.y = s.position.y();
+    out.pose.pose.position.z = s.position.z();
+    out.pose.pose.orientation.x = s.orientation.x();
+    out.pose.pose.orientation.y = s.orientation.y();
+    out.pose.pose.orientation.z = s.orientation.z();
+    out.pose.pose.orientation.w = s.orientation.w();
+    const double vp = settings_.position_noise * settings_.position_noise;
+    const double vq = settings_.orientation_noise * settings_.orientation_noise;
+    for (int i = 0; i < 3; ++i)
+    {
+      out.pose.covariance[static_cast<std::size_t>(i * 7)] = vp;
+      out.pose.covariance[static_cast<std::size_t>((i + 3) * 7)] = vq;
+    }
+    output_pub_->publish(out);
   }
 
-  std::string reference_, input_, output_;
+  std::string input_, output_;
   FaultSettings settings_;
   FaultInjector faults_;
-  tf2_ros::Buffer tf_buffer_;
-  tf2_ros::TransformListener tf_listener_;
-  tf2_ros::TransformBroadcaster broadcaster_;
   rclcpp::Publisher<std_msgs::msg::Float64MultiArray>::SharedPtr fault_pub_;
-  rclcpp::TimerBase::SharedPtr timer_;
+  rclcpp::Publisher<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr output_pub_;
+  rclcpp::Subscription<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr input_sub_;
   bool have_last_{false};
   double last_stamp_{0.0};
 };

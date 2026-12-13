@@ -1,13 +1,14 @@
-# fer_handover: hand estimator (Kalman filter), tracker-fault injector and handover target
+# fer_handover: hand estimator (Kalman filter), tracker-fault injector, handover target
 # (anticipation). Lists must be floats.
 hand_estimator:
   ros__parameters:
-    reference_frame: base          # frame the hand pose is read and published in
-    input_frame: hand              # raw hand (hand_noisy with the fault injector)
-    output_frame: hand_filtered
+    reference_frame: base          # frame the estimate is published in (measurements in another
+                                   # frame are transformed with TF)
+    input_topic: /hand/pose        # measurements, PoseWithCovarianceStamped (tracker bridge or the
+                                   # simulated hand; its fault injector's output in tests)
+    output_frame: hand_filtered    # child frame of ~/odometry and TF frame for RViz
     predicted_frame: hand_predicted
     horizon: 0.14                  # s, prediction for hand_predicted (lag compensation)
-    rate: 200.0                    # Hz, TF polling; each new sample is filtered once
     position:
       process_noise: 0.3           # m^2/s^3, white acceleration (constant-velocity model); tuned
                                    # on the scenario library (N1-N4, P1, 1 mm noise)
@@ -29,10 +30,8 @@ hand_estimator:
       max_rejections: 3
 hand_faults:
   ros__parameters:
-    reference_frame: base
-    input_frame: hand
-    output_frame: hand_noisy
-    rate: 200.0
+    input_topic: /hand/pose        # clean measurements (the simulated hand)
+    output_topic: /hand_noisy/pose # the faulty tracker's measurements
     position_noise: 0.001          # m, per axis (white)
     orientation_noise: 0.0087      # rad, per axis (0.5 deg)
     dropout_rate: 0.0              # 1/s
@@ -45,10 +44,12 @@ handover_target:
   ros__parameters:
     reference_frame: base
     gripper_frame: fer_hand_tcp
-    output_frame: handover_target  # the frame Follow follows
-    pose_topic: /hand_estimator/pose
-    twist_topic: /hand_estimator/twist
+    output_frame: handover_target  # child frame of ~/odometry (what Follow follows), TF for RViz
+    odometry_topic: /hand_estimator/odometry
     gripper_velocity_time_constant: 0.05  # s, low-pass of the gripper velocity
+    target_velocity_time_constant: 0.05   # s, low-pass of the target velocity in ~/odometry
+    # Follow's workspace (box, reach limit) is read from this node's follow_workspace_* parameters.
+    workspace_from: /fer_moveit_motion_server
     # Offset of the goal point in the target frame: the same as the Follow goal's offset.
     offset: [0.0, 0.0, 0.0]        # m
     # Distance blend, d = gripper -> goal point: beyond `far` the predicted hand,
@@ -67,14 +68,9 @@ handover_target:
     retreat_hold: 0.10             # s
     leave_horizon: 0.30            # s
     leave_speed: 0.05              # m/s
-    workspace_min: [0.25, -0.30, 0.25]  # m, Follow's workspace box
-    workspace_max: [0.60, 0.30, 0.50]   # m
-    workspace_reach_center: [0.0, 0.0, 0.123]  # m, reach limit as Follow's follow_workspace_reach_*
-    workspace_reach_radius: 0.0                # m, <= 0: off (0.77 with the wide box)
     freeze_lead: 0.10              # s
     # Release: stopped and the goal point more than release_margin outside the box: track the
-    # live hand again (Follow holds the arm while the goal is outside). The box must not be
-    # smaller than Follow's follow_workspace_min/max.
+    # live hand again (Follow holds the arm while the goal is outside).
     release_margin: 0.02           # m
     # Resume: goal point inside and no more than resume_distance further from the base axis than
     # its closest in the streak (holds still or comes back),
@@ -127,7 +123,7 @@ handover_settled:
     # not to Follow's target (frozen during a withdraw).
     reference_frame: base
     gripper_frame: fer_hand_tcp
-    pose_topic: /hand_estimator/pose
+    odometry_topic: /hand_estimator/odometry
     offset: [0.0, 0.0, 0.0]        # m, the Follow goal's offset
     max_distance: 0.010            # m
     max_motion: 0.015              # m

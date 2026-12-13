@@ -14,6 +14,7 @@ find_package(ament_cmake REQUIRED)
 find_package(eigen3_cmake_module REQUIRED)
 find_package(Eigen3 REQUIRED)
 find_package(geometry_msgs REQUIRED)
+find_package(nav_msgs REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(std_srvs REQUIRED)
@@ -33,7 +34,7 @@ target_include_directories(handover_core PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
 target_link_libraries(handover_core Eigen3::Eigen)
 
-set(node_dependencies geometry_msgs rclcpp std_msgs tf2 tf2_ros)
+set(node_dependencies geometry_msgs nav_msgs rclcpp std_msgs tf2 tf2_ros)
 
 add_executable(hand_estimator src/hand_estimator_node.cpp)
 target_link_libraries(hand_estimator handover_core)

@@ -4,33 +4,35 @@ Handover-specific processing between the tracked hand and the motion backend: a 
 the hand pose, a tracker-fault injector for tests, the handover target (anticipation v1:
 distance blend, stop on retreat; v2 optional), the success detector that sends the release
 signal, and a one-command simulation demo. Later stages (the real tracker bridge) belong here too. `fer_moveit`'s
-Follow stays a generic "move the gripper towards a TF frame" action; everything reaches it
-through TF, so the simulated hand, a replay and the real tracker feed it the same way.
+Follow stays a generic "move the gripper towards a target" action. Measurements and estimates are
+messages, not TF: the hand (simulated, replayed or tracked) is a
+`geometry_msgs/PoseWithCovarianceStamped` topic, the estimate and the target are
+`nav_msgs/Odometry` (pose and velocity under one stamp), which Follow reads with its velocity.
 
 ```
-TF hand ──(hand_faults, tests only)──► TF hand_noisy ──► hand_estimator ──► TF hand_filtered
-                                                                       └──► TF hand_predicted
-                                                      ~/pose, ~/twist ──► handover_target ──► TF handover_target
-                                                    TF fer_hand_tcp ──┘
-            Follow target_frame: hand | hand_filtered | hand_predicted | handover_target
+/hand/pose ──(hand_faults, tests only)──► /hand_noisy/pose ──► hand_estimator ──► ~/odometry ──┐
+(PoseWithCovarianceStamped)                                     (+ TF hand_filtered,           │
+                                                                 hand_predicted, for RViz)     ▼
+                       TF fer_hand_tcp, Follow's workspace (motion server parameters) ──► handover_target
+                                                                       ~/odometry (+ TF handover_target)
+            Follow target_topic: /handover_target/odometry | /hand_estimator/odometry
 ```
 
 ## Nodes
 
 | Node | Reads | Publishes |
 |---|---|---|
-| `hand_estimator` | TF `reference_frame` → `input_frame` (`base` → `hand`) | TF `hand_filtered` (filtered pose) and `hand_predicted` (pose `horizon` s ahead), each stamped with the measurement's own stamp; `~/pose`, `~/predicted` (`PoseWithCovarianceStamped`), `~/twist` (`TwistWithCovarianceStamped`, velocity and angular velocity), `~/innovation` (`Float64MultiArray` [t, nis_pos, nis_rot, accepted_pos, accepted_rot, restarted_pos, restarted_rot]) |
-| `handover_target` | `hand_estimator`'s `~/pose` and `~/twist` (paired by stamp), TF `base` → `fer_hand_tcp` (gripper; velocity by finite difference) | TF `handover_target`, stamped with the hand sample's stamp; `~/state` [t, mode (0 tracking, 1 stopped, 2 resuming), reason (0 none, 1 retreat, 2 leaving), weight, distance, radial_speed]; mode changes logged |
-| `handover_settled` | `hand_estimator`'s `~/pose`, TF `base` → `fer_hand_tcp` | `~/state` [t, settled, distance, motion, streak]; `/handover/release` (`std_msgs/Header`, frame_id `auto`) once per success with `release_source: auto`; service `~/reset` |
-| `hand_faults` (tests) | TF `base` → `hand` | TF `hand_noisy`: white noise, dropouts (no samples), single outliers, no latency; `~/fault` [t, published, outlier] as ground truth |
+| `hand_estimator` | `input_topic` (`/hand/pose`, `PoseWithCovarianceStamped`; a measurement in another frame than `reference_frame` is transformed with TF) | `~/odometry` (`nav_msgs/Odometry`: filtered pose + covariance in `base`, velocity and angular velocity + covariance in the hand's frame `hand_filtered`, one stamp: the measurement's); `~/predicted` (`PoseWithCovarianceStamped`, `horizon` s ahead); TF `hand_filtered`, `hand_predicted` (for RViz); `~/innovation` (`Float64MultiArray` [t, nis_pos, nis_rot, accepted_pos, accepted_rot, restarted_pos, restarted_rot]) |
+| `handover_target` | `odometry_topic` (`/hand_estimator/odometry`), TF `base` → `fer_hand_tcp` (gripper; velocity by finite difference), Follow's workspace box and reach limit read once from the motion server's `follow_workspace_*` parameters (`workspace_from`) | `~/odometry` (`nav_msgs/Odometry`, what Follow follows: the target with its velocity, 0 while stopped, else the low-passed difference of its positions, and the hand's angular velocity), stamped with the hand sample's stamp; TF `handover_target` (for RViz); `~/state` [t, mode (0 tracking, 1 stopped, 2 resuming), reason (0 none, 1 retreat, 2 leaving), weight, distance, radial_speed]; mode changes logged |
+| `handover_settled` | `odometry_topic` (`/hand_estimator/odometry`, its pose), TF `base` → `fer_hand_tcp` | `~/state` [t, settled, distance, motion, streak]; `/handover/release` (`std_msgs/Header`, frame_id `auto`) once per success with `release_source: auto`; service `~/reset` |
+| `hand_faults` (tests) | `input_topic` (`/hand/pose`) | `output_topic` (`/hand_noisy/pose`, same stamp and frame, covariance = the noise's): white noise, dropouts (no samples), single outliers, no latency; `~/fault` [t, published, outlier] as ground truth |
 
 **One clock.** Every node takes its times from the hand samples' stamps (novelty, hold timers,
 release) and runs with `use_sim_time` = (robot `hardware` == `mujoco`): the launch files set it as
 the bringup does for the robot, and the scenario hand stamps in the same time. So in the
 simulation hand, robot, Follow's `target_timeout` and the bags share MuJoCo's `/clock`; on the
-real robot all run on wall time. The TF-polling timers of `hand_estimator` and `hand_faults` run
-on the node clock too. `hand_estimator.launch.py` takes `use_sim_time:=true|false` (default
-`false`).
+real robot all run on wall time. `hand_estimator.launch.py` takes `use_sim_time:=true|false`
+(default `false`).
 
 The estimator publishes only when a new measurement arrives, so a consumer's own staleness check
 (Follow's `target_timeout`) sees a dropout exactly as on the raw frame. A rejected measurement
@@ -77,8 +79,8 @@ and d = |g − gripper|.
 - **Release**: stopped and g more than `release_margin` (2 cm) outside the box: tracks the live
   hand again at once. Outside the box Follow holds the arm at the last goal inside (the frozen
   one), so nothing moves; a hand that comes back is followed without delay, and a later Follow
-  goal never aims at a stale frozen pose. The stop rules apply only inside the box. The box must
-  not be smaller than Follow's `follow_workspace_min/max`.
+  goal never aims at a stale frozen pose. The stop rules apply only inside the box, which is
+  Follow's own (`follow_workspace_*`, read from the motion server).
 
 ## Retreat rules (`retreat_reference`)
 
@@ -151,17 +153,18 @@ overrides the parameter file.
 ## Run
 
 ```bash
-ros2 launch fer_handover hand_estimator.launch.py                 # filter TF hand
-ros2 launch fer_handover hand_estimator.launch.py faults:=true    # hand -> hand_noisy -> filter
+ros2 launch fer_handover hand_estimator.launch.py                 # filter /hand/pose
+ros2 launch fer_handover hand_estimator.launch.py faults:=true    # /hand/pose -> /hand_noisy/pose -> filter
 ros2 launch fer_handover hand_estimator.launch.py target:=true    # + handover_target
 ros2 launch fer_handover hand_estimator.launch.py target:=true settled:=true \
     retreat_reference:=person                                     # + success detector, person rule
-# Follow goal target_frame 'hand_filtered' / 'hand_predicted' / 'handover_target'
+# Follow goal target_topic '/hand_estimator/odometry' / '/handover_target/odometry'
 ```
 
 Parameters: `config/hand_estimator.yaml` (every default = v1); `config/anticipation_v2.yaml`
-(v2 on, load after it); `config/workspace_wide.yaml` (wide box and reach limit for
-`handover_target`; Follow needs the same, `follow_workspace_*`).
+(v2 on, load after it). The workspace (box and reach limit) is Follow's only: set
+`follow_workspace_*` in the motion server; `handover_target` reads it from there at start and
+publishes nothing until it has.
 
 ## Demo in the simulation (`handover_demo.launch.py`)
 
@@ -184,7 +187,7 @@ ros2 launch fer_handover handover_demo.launch.py bringup:=light scenario:=C9_sid
 | `variant` | `v1`, `v2` | anticipation version (v2 = IMM + reach-end prediction) |
 | `retreat_reference` | `person`, `base`, `reach_start` | stop rule (package default `base`) |
 | `follow_ahead_band` | `0.03`, `0` = off | Follow feed-forward only behind the goal (package default 0) |
-| `workspace` | `current`, `wide` | Follow box (wide = larger box + reach limit, for Follow and the target) |
+| `workspace` | `current`, `wide` | Follow box (wide = larger box + reach limit; the target reads it from Follow) |
 | `release_source` | `auto`, `manual` | release from the success detector or by hand |
 | `orientation_mode` | `hold`, `full` | Follow orientation mode |
 | `bringup` | `full`, `light` | robot bringup (`light` = `sim_light.launch.py`) |
@@ -221,14 +224,14 @@ on a sent goal cancels it.
 ros2 launch fer_handover handover_robot.launch.py robot_ip:=<FCI address> stage:=B
 ```
 
-| Stage | Adds | Follow `target_frame` |
+| Stage | Adds | Follow `target_topic` |
 |---|---|---|
 | `A` | robot only; home | — |
-| `B` | static TF `static_goal` at `static_goal_xyz` in `base` | `static_goal` |
-| `C` | scenario hand without MuJoCo (`backend:=kinematic`, waits for `/hand_mjc/start`), estimator, target, success detector; nobody within reach | `handover_target` |
-| `D` | robot only, standing still; the tracker publishes TF `base → hand`; record | — |
-| `E` | estimator, target, success detector on the tracker's hand | `hand_filtered` |
-| `F` | as `E` (anticipation v1) | `handover_target` |
+| `B` | static goal at `static_goal_xyz` in `base`: `/static_goal` (`nav_msgs/Odometry`, stamp 0 = static) and TF `static_goal` for RViz | `/static_goal` |
+| `C` | scenario hand without MuJoCo (`backend:=kinematic`, waits for `/hand_mjc/start`), estimator, target, success detector; nobody within reach | `/handover_target/odometry` |
+| `D` | robot only, standing still; the tracker bridge publishes the hand on `tracker_topic` (`/hand/pose`, `PoseWithCovarianceStamped`); record | — |
+| `E` | estimator (on `tracker_topic`), target, success detector | `/hand_estimator/odometry` |
+| `F` | as `E` (anticipation v1) | `/handover_target/odometry` |
 
 The robot setup, each difference from the package defaults logged as a `NON-DEFAULT` warning:
 shaping profile `conservative`, also in MuJoCo (a rehearsal moves as the robot will); feed-forward

@@ -21,9 +21,9 @@ grasp planner, gripper server or perception, joint_state_broadcaster at joint_st
 CPU load).
 scenario: any shipped scenario (fer_hand_mjc/scenarios). variant: v1 (committed behaviour) or v2
 (IMM + reach-end prediction, config/anticipation_v2.yaml). workspace: current or wide (box +
-reach limit for Follow and the target, config/workspace_wide.yaml). release_source: auto (success
-sends the release signal) or manual (ros2 topic pub --once /handover/release
-std_msgs/msg/Header "{frame_id: manual}"). follow_ahead_band: fer_moveit
+reach limit; set in Follow's parameters, which the target reads from the motion server).
+release_source: auto (success sends the release signal) or manual (ros2 topic pub --once
+/handover/release std_msgs/msg/Header "{frame_id: manual}"). follow_ahead_band: fer_moveit
 follow_feedforward_ahead_band in m (0 = off). workspace and follow_ahead_band are applied to a
 temporary copy of fer_moveit's motion server parameters; an explicit motion_server_params_file is
 used as it is.
@@ -125,18 +125,18 @@ def launch_setup(context, robot_args, hand_args):
     params = [get('handover_params_file')]
     if variant == 'v2':
         params.append(_share('fer_handover', 'config', 'anticipation_v2.yaml'))
-    if workspace == 'wide':
-        params.append(_share('fer_handover', 'config', 'workspace_wide.yaml'))
     offset = [0.0, 0.0, float(get('offset_z'))]
     faults = get('faults').lower() == 'true'
     log = ['--ros-args', '--log-level', get('log_level') or 'info']
     if faults:
         nodes.append(Node(package='fer_handover', executable='hand_faults', name='hand_faults',
-                          output='both', arguments=log, parameters=params + [clock]))
+                          output='both', arguments=log,
+                          parameters=params + [{'input_topic': '/hand_mjc/pose'}, clock]))
     nodes += [
         Node(package='fer_handover', executable='hand_estimator', name='hand_estimator',
              output='both', arguments=log,
-             parameters=params + [{'input_frame': 'hand_noisy' if faults else 'hand'}, clock]),
+             parameters=params + [{'input_topic': '/hand_noisy/pose' if faults
+                                   else '/hand_mjc/pose'}, clock]),
         Node(package='fer_handover', executable='handover_target', name='handover_target',
              output='both', arguments=log,
              parameters=params + [{'offset': offset,

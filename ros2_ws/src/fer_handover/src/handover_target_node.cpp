@@ -1,21 +1,30 @@
 // handover_target: the frame Follow follows during a handover (anticipation v1, core/target_provider).
 //
-// Reads the estimated hand (hand_estimator's ~/pose and ~/twist, paired by stamp) and the gripper
-// (TF <reference_frame> -> <gripper_frame>; its velocity by finite difference, low-pass), and
-// publishes, stamped with the hand sample's stamp:
-//   TF <reference_frame> -> <output_frame>   the target (hand blended with the predicted hand by
-//                                             distance; frozen while the hand retreats)
+// Reads the estimated hand (<odometry_topic>, nav_msgs/Odometry: pose and velocity under one
+// stamp, the twist in the hand's frame) and the gripper (TF <reference_frame> -> <gripper_frame>;
+// its velocity by finite difference, low-pass), and publishes, stamped with the hand sample's
+// stamp:
+//   ~/odometry  nav_msgs/Odometry  the target Follow follows (hand blended with the predicted
+//               hand by distance; frozen while the hand retreats), with its velocity: 0 while
+//               stopped, else the difference of the target's positions (low-pass
+//               target_velocity_time_constant) and the hand's angular velocity; the twist in the
+//               target's frame (child_frame_id <output_frame>)
+//   TF <reference_frame> -> <output_frame>   the same target, for RViz
+// The workspace box and its reach limit are Follow's: read once at start from the motion server's
+// parameters (follow_workspace_min/max, follow_workspace_reach_center/radius of <workspace_from>),
+// so the box is defined in one place only. Until they are read, nothing is published.
 //   ~/state  std_msgs/Float64MultiArray  [t, mode (0 tracking, 1 stopped, 2 resuming),
 //                                         reason (0 none, 1 retreat, 2 leaving), weight,
 //                                         distance, radial_speed, horizon, gate,
 //                                         reach_confidence, reach_progress, lead,
 //                                         still_probability (NaN: none), away_speed]
 // Anticipation v2 (optional, see core/target_provider): look-ahead from the time to reach, the
-// certainty gate (velocity covariance from ~/twist, still probability from the estimator's
+// certainty gate (velocity covariance from the odometry, still probability from the estimator's
 // ~/motion when it runs the IMM), reach-end prediction, standoff, workspace clip, smoothing.
 // Nothing is published while no new hand sample arrives, so Follow's staleness check sees a
 // tracker dropout as on the hand itself. Mode changes are logged.
 
+#include <chrono>
 #include <cmath>
 #include <limits>
 #include <memory>
@@ -25,9 +34,9 @@
 #include <vector>
 
 #include "fer_handover/core/target_provider.hpp"
-#include "geometry_msgs/msg/pose_with_covariance_stamped.hpp"
 #include "geometry_msgs/msg/transform_stamped.hpp"
-#include "geometry_msgs/msg/twist_with_covariance_stamped.hpp"
+#include "nav_msgs/msg/odometry.hpp"
+#include "rclcpp/parameter_client.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "std_msgs/msg/float64_multi_array.hpp"
 #include "tf2/exceptions.h"
@@ -100,17 +109,19 @@ public:
     gripper_frame_(declare_parameter("gripper_frame", std::string("fer_hand_tcp"))),
     output_(declare_parameter("output_frame", std::string("handover_target"))),
     gripper_time_constant_(declare_parameter("gripper_velocity_time_constant", 0.05)),
-    provider_(read_settings()),
+    target_time_constant_(declare_parameter("target_velocity_time_constant", 0.05)),
+    settings_(read_settings()),
     tf_buffer_(get_clock()),
     tf_listener_(tf_buffer_),
     broadcaster_(*this)
   {
-    if (!(gripper_time_constant_ >= 0.0))
+    if (!(gripper_time_constant_ >= 0.0) || !(target_time_constant_ >= 0.0))
     {
-      throw std::invalid_argument("handover_target: gripper_velocity_time_constant must be >= 0");
+      throw std::invalid_argument(
+        "handover_target: gripper_ and target_velocity_time_constant must be >= 0");
     }
-    const auto pose_topic = declare_parameter("pose_topic", std::string("/hand_estimator/pose"));
-    const auto twist_topic = declare_parameter("twist_topic", std::string("/hand_estimator/twist"));
+    const auto odometry_topic =
+      declare_parameter("odometry_topic", std::string("/hand_estimator/odometry"));
     const auto motion_topic =
       declare_parameter("motion_topic", std::string("/hand_estimator/motion"));
     motion_sub_ = create_subscription<std_msgs::msg::Float64MultiArray>(
@@ -124,36 +135,28 @@ public:
         }
       });
     state_pub_ = create_publisher<std_msgs::msg::Float64MultiArray>("~/state", 50);
-    pose_sub_ = create_subscription<geometry_msgs::msg::PoseWithCovarianceStamped>(
-      pose_topic, 20,
-      [this](geometry_msgs::msg::PoseWithCovarianceStamped::ConstSharedPtr msg)
-      {
-        pose_ = msg;
-        pair();
-      });
-    twist_sub_ = create_subscription<geometry_msgs::msg::TwistWithCovarianceStamped>(
-      twist_topic, 20,
-      [this](geometry_msgs::msg::TwistWithCovarianceStamped::ConstSharedPtr msg)
-      {
-        twist_ = msg;
-        pair();
-      });
-    const TargetSettings & s = provider_.settings();
+    odometry_pub_ = create_publisher<nav_msgs::msg::Odometry>("~/odometry", 10);
+    hand_sub_ = create_subscription<nav_msgs::msg::Odometry>(
+      odometry_topic, 20, [this](nav_msgs::msg::Odometry::ConstSharedPtr msg) { step(*msg); });
+    workspace_from_ = declare_parameter("workspace_from", std::string("/fer_moveit_motion_server"));
+    workspace_client_ = std::make_shared<rclcpp::AsyncParametersClient>(this, workspace_from_);
+    workspace_timer_ = create_wall_timer(std::chrono::milliseconds(500), [this] { workspace(); });
+    const TargetSettings & s = settings_;
     RCLCPP_INFO(
       get_logger(),
-      "handover_target: %s + %s -> %s in %s, gripper %s; blend %.2f-%.2f m (horizon %.2f s, lead "
-      "<= %.2f m); stop on retreat > %.2f m/s or leaving the workspace within %.2f s (for "
-      "%.2f s); offset [%.3f %.3f %.3f]",
-      pose_topic.c_str(), twist_topic.c_str(), output_.c_str(), reference_.c_str(),
-      gripper_frame_.c_str(), s.near, s.far, s.horizon, s.max_lead, s.retreat_speed,
-      s.leave_horizon, s.retreat_hold, s.offset.x(), s.offset.y(), s.offset.z());
+      "handover_target: %s -> ~/odometry, TF %s in %s, gripper %s; blend %.2f-%.2f m (horizon "
+      "%.2f s, lead <= %.2f m); stop on retreat > %.2f m/s or leaving the workspace within %.2f s "
+      "(for %.2f s); offset [%.3f %.3f %.3f]; workspace from %s",
+      odometry_topic.c_str(), output_.c_str(), reference_.c_str(), gripper_frame_.c_str(), s.near,
+      s.far, s.horizon, s.max_lead, s.retreat_speed, s.leave_horizon, s.retreat_hold, s.offset.x(),
+      s.offset.y(), s.offset.z(), workspace_from_.c_str());
     RCLCPP_INFO(
       get_logger(),
       "handover_target v2: reach horizon %s (delay %.2f s, %.2f m/s, <= %.2f s); gate speed "
       "%.2f-%.2f m/s, uncertainty %.2f, still probability %s; reach prediction %s (near %s); "
       "standoff "
       "%.3f m; workspace clip %s; smoothing %.2f m/s %.2f m/s2; lead <= %.2f m, cv look-ahead <= "
-      "%.2f s; retreat reference %s; workspace reach radius %.2f m",
+      "%.2f s; retreat reference %s",
       s.reach_horizon ? "on" : "off", s.delay, s.reach_speed, s.horizon_max, s.gate_speed_low,
       s.gate_speed_high, s.gate_uncertainty, s.use_still_probability ? "on" : "off",
       s.reach_prediction ? "on" : "off", s.reach_prediction_near ? "on" : "off", s.standoff,
@@ -161,8 +164,7 @@ public:
       s.cv_horizon_max,
       s.retreat_reference == RetreatReference::BASE          ? "base axis (v1)"
       : s.retreat_reference == RetreatReference::REACH_START ? "reach start"
-                                                             : "person direction",
-      s.workspace_reach_radius);
+                                                             : "person direction");
   }
 
 private:
@@ -178,15 +180,6 @@ private:
     s.retreat_hold = declare_parameter("retreat_hold", s.retreat_hold);
     s.leave_horizon = declare_parameter("leave_horizon", s.leave_horizon);
     s.leave_speed = declare_parameter("leave_speed", s.leave_speed);
-    s.workspace_min = vector3(
-      declare_parameter("workspace_min", std::vector<double>{0.25, -0.30, 0.25}), "workspace_min");
-    s.workspace_max = vector3(
-      declare_parameter("workspace_max", std::vector<double>{0.60, 0.30, 0.50}), "workspace_max");
-    s.workspace_reach_center = vector3(
-      declare_parameter("workspace_reach_center", std::vector<double>{0.0, 0.0, 0.123}),
-      "workspace_reach_center");
-    s.workspace_reach_radius =
-      declare_parameter("workspace_reach_radius", s.workspace_reach_radius);
     s.freeze_lead = declare_parameter("freeze_lead", s.freeze_lead);
     s.release_margin = declare_parameter("release_margin", s.release_margin);
     s.resume_distance = declare_parameter("resume_distance", s.resume_distance);
@@ -245,6 +238,61 @@ private:
     return s;
   }
 
+  /// Read Follow's workspace from the motion server's parameters, once; then start the provider.
+  void workspace()
+  {
+    if (provider_ || pending_)
+    {
+      return;
+    }
+    if (!workspace_client_->service_is_ready())
+    {
+      RCLCPP_INFO_THROTTLE(
+        get_logger(), *get_clock(), 5000,
+        "handover_target: waiting for the workspace parameters of %s", workspace_from_.c_str());
+      return;
+    }
+    pending_ = true;
+    workspace_client_->get_parameters(
+      {"follow_workspace_min", "follow_workspace_max", "follow_workspace_reach_center",
+       "follow_workspace_reach_radius"},
+      [this](std::shared_future<std::vector<rclcpp::Parameter>> future)
+      {
+        pending_ = false;
+        try
+        {
+          const auto p = future.get();
+          if (p.size() != 4)
+          {
+            throw std::runtime_error("expected 4 parameters");
+          }
+          TargetSettings s = settings_;
+          s.workspace_min = vector3(p[0].as_double_array(), "follow_workspace_min");
+          s.workspace_max = vector3(p[1].as_double_array(), "follow_workspace_max");
+          s.workspace_reach_center =
+            vector3(p[2].as_double_array(), "follow_workspace_reach_center");
+          s.workspace_reach_radius = p[3].as_double();
+          s.validate();
+          settings_ = s;
+          provider_.emplace(settings_);
+          workspace_timer_->cancel();
+          RCLCPP_INFO(
+            get_logger(),
+            "handover_target: workspace from %s: box [%.2f %.2f %.2f] - [%.2f %.2f %.2f] m, reach "
+            "radius %.2f m",
+            workspace_from_.c_str(), s.workspace_min.x(), s.workspace_min.y(), s.workspace_min.z(),
+            s.workspace_max.x(), s.workspace_max.y(), s.workspace_max.z(),
+            s.workspace_reach_radius);
+        }
+        catch (const std::exception & e)
+        {
+          RCLCPP_WARN(
+            get_logger(), "handover_target: workspace parameters of %s: %s (retrying)",
+            workspace_from_.c_str(), e.what());
+        }
+      });
+  }
+
   /// Gripper position and velocity from TF; false while it is not available.
   bool gripper(Eigen::Vector3d & position, Eigen::Vector3d & velocity)
   {
@@ -278,14 +326,14 @@ private:
     return true;
   }
 
-  /// Step once per hand sample, when its pose and twist (same stamp) have both arrived.
-  void pair()
+  /// Step once per hand sample.
+  void step(const nav_msgs::msg::Odometry & in)
   {
-    if (!pose_ || !twist_ || pose_->header.stamp != twist_->header.stamp)
+    if (!provider_)
     {
-      return;
+      return;  // the workspace is not known yet
     }
-    const double t = rclcpp::Time(pose_->header.stamp).seconds();
+    const double t = rclcpp::Time(in.header.stamp).seconds();
     if (last_t_ && !(t > *last_t_))
     {
       return;
@@ -298,27 +346,31 @@ private:
     last_t_ = t;
     HandState hand;
     hand.t = t;
-    const auto & p = pose_->pose.pose.position;
-    const auto & o = pose_->pose.pose.orientation;
-    const auto & v = twist_->twist.twist.linear;
-    const auto & w = twist_->twist.twist.angular;
+    const auto & p = in.pose.pose.position;
+    const auto & o = in.pose.pose.orientation;
+    const auto & v = in.twist.twist.linear;
+    const auto & w = in.twist.twist.angular;
     hand.position = {p.x, p.y, p.z};
     hand.orientation = Eigen::Quaterniond(o.w, o.x, o.y, o.z).normalized();
-    hand.velocity = {v.x, v.y, v.z};
-    hand.angular_velocity = {w.x, w.y, w.z};
-    const auto & cov = twist_->twist.covariance;  // 6 x 6 row-major [linear, angular]
+    // The twist is in the hand's frame (Odometry convention): turn it into the reference frame.
+    const Eigen::Matrix3d r = hand.orientation.toRotationMatrix();
+    hand.velocity = r * Eigen::Vector3d(v.x, v.y, v.z);
+    hand.angular_velocity = r * Eigen::Vector3d(w.x, w.y, w.z);
+    const auto & cov = in.twist.covariance;  // 6 x 6 row-major [linear, angular]
+    Eigen::Matrix3d vc;
     for (int i = 0; i < 3; ++i)
     {
       for (int j = 0; j < 3; ++j)
       {
-        hand.velocity_covariance(i, j) = cov[static_cast<std::size_t>(i * 6 + j)];
+        vc(i, j) = cov[static_cast<std::size_t>(i * 6 + j)];
       }
     }
+    hand.velocity_covariance = r * vc * r.transpose();
     if (motion_t_ && std::abs(*motion_t_ - t) < 0.05)
     {
       hand.still_probability = still_;
     }
-    const Target target = provider_.update(hand, g, gv);
+    const Target target = provider_->update(hand, g, gv);
 
     if (target.mode != last_mode_)
     {
@@ -329,8 +381,47 @@ private:
       last_mode_ = target.mode;
     }
 
+    // The target's own velocity: 0 while it is frozen, else the low-passed difference of its
+    // positions; its orientation is the hand's, so it turns with the hand's angular velocity.
+    const bool stopped = target.mode == TargetMode::STOPPED;
+    if (!stopped && target_t_ && t > *target_t_)
+    {
+      const double dt = t - *target_t_;
+      const double a = dt / (target_time_constant_ + dt);
+      target_v_ += a * ((target.position - target_p_) / dt - target_v_);
+    }
+    if (stopped)
+    {
+      target_v_.setZero();
+    }
+    target_t_ = t;
+    target_p_ = target.position;
+    const Eigen::Vector3d target_w = stopped ? Eigen::Vector3d::Zero() : hand.angular_velocity;
+    const Eigen::Matrix3d rt = target.orientation.toRotationMatrix().transpose();
+    nav_msgs::msg::Odometry odometry;
+    odometry.header.stamp = in.header.stamp;
+    odometry.header.frame_id = reference_;
+    odometry.child_frame_id = output_;
+    odometry.pose.pose.position.x = target.position.x();
+    odometry.pose.pose.position.y = target.position.y();
+    odometry.pose.pose.position.z = target.position.z();
+    odometry.pose.pose.orientation.x = target.orientation.x();
+    odometry.pose.pose.orientation.y = target.orientation.y();
+    odometry.pose.pose.orientation.z = target.orientation.z();
+    odometry.pose.pose.orientation.w = target.orientation.w();
+    odometry.pose.covariance = in.pose.covariance;
+    const Eigen::Vector3d vt = rt * target_v_;
+    const Eigen::Vector3d wt = rt * target_w;
+    odometry.twist.twist.linear.x = vt.x();
+    odometry.twist.twist.linear.y = vt.y();
+    odometry.twist.twist.linear.z = vt.z();
+    odometry.twist.twist.angular.x = wt.x();
+    odometry.twist.twist.angular.y = wt.y();
+    odometry.twist.twist.angular.z = wt.z();
+    odometry_pub_->publish(odometry);
+
     geometry_msgs::msg::TransformStamped out;
-    out.header.stamp = pose_->header.stamp;
+    out.header.stamp = in.header.stamp;
     out.header.frame_id = reference_;
     out.child_frame_id = output_;
     out.transform.translation.x = target.position.x();
@@ -363,19 +454,26 @@ private:
 
   std::string reference_, gripper_frame_, output_;
   double gripper_time_constant_;
-  TargetProvider provider_;
+  double target_time_constant_;
+  TargetSettings settings_;
+  std::optional<TargetProvider> provider_;
+  std::string workspace_from_;
+  std::shared_ptr<rclcpp::AsyncParametersClient> workspace_client_;
+  rclcpp::TimerBase::SharedPtr workspace_timer_;
+  bool pending_{false};
   tf2_ros::Buffer tf_buffer_;
   tf2_ros::TransformListener tf_listener_;
   tf2_ros::TransformBroadcaster broadcaster_;
   rclcpp::Publisher<std_msgs::msg::Float64MultiArray>::SharedPtr state_pub_;
-  rclcpp::Subscription<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr pose_sub_;
-  rclcpp::Subscription<geometry_msgs::msg::TwistWithCovarianceStamped>::SharedPtr twist_sub_;
+  rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr odometry_pub_;
+  rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr hand_sub_;
   rclcpp::Subscription<std_msgs::msg::Float64MultiArray>::SharedPtr motion_sub_;
   std::optional<double> motion_t_;
   double still_{0.0};
-  geometry_msgs::msg::PoseWithCovarianceStamped::ConstSharedPtr pose_;
-  geometry_msgs::msg::TwistWithCovarianceStamped::ConstSharedPtr twist_;
   std::optional<double> last_t_;
+  std::optional<double> target_t_;
+  Eigen::Vector3d target_p_{Eigen::Vector3d::Zero()};
+  Eigen::Vector3d target_v_{Eigen::Vector3d::Zero()};
   std::optional<double> gripper_t_;
   Eigen::Vector3d gripper_p_{Eigen::Vector3d::Zero()};
   Eigen::Vector3d gripper_v_{Eigen::Vector3d::Zero()};

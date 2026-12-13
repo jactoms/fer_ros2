@@ -8,6 +8,9 @@ autostart); until then the hand rests at the scenario's rest point. Each start r
 
 Publishes, at publish_rate_hz:
   - /hand_mjc/position         geometry_msgs/PointStamped: hand position read back from MuJoCo
+  - /hand_mjc/pose             geometry_msgs/PoseWithCovarianceStamped: the hand pose as a
+                               tracker measurement (frame_id; covariance 0: exact), what the
+                               estimator and the fault injector read
   - /hand_mjc/marker           visualization_msgs/Marker (10 Hz): the hand with its MuJoCo
                                shape (one marker per geom), locked to its TF frame so RViz
                                draws it where TF is
@@ -41,7 +44,8 @@ from fer_hand_mjc.motions import HandMotion
 from fer_hand_mjc.node_main import run_node
 from fer_hand_mjc.paths import share_path
 from fer_hand_mjc.scenario.loader import resolve
-from geometry_msgs.msg import PointStamped, TransformStamped, TwistStamped
+from geometry_msgs.msg import (PointStamped, PoseWithCovarianceStamped, TransformStamped,
+                               TwistStamped)
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from std_msgs.msg import Empty, String
@@ -124,6 +128,7 @@ class HandMjc:
         self._set_mocap()
 
         self._position_pub = node.create_publisher(PointStamped, '/hand_mjc/position', 10)
+        self._pose_pub = node.create_publisher(PoseWithCovarianceStamped, '/hand_mjc/pose', 50)
         self._marker_pub = node.create_publisher(Marker, '/hand_mjc/marker', 10)
         self._tf = TransformBroadcaster(node)
         node.create_subscription(PointStamped, '/hand_mjc/target', self._on_target, 10)
@@ -216,6 +221,12 @@ class HandMjc:
         r = tf.transform.rotation
         r.x, r.y, r.z, r.w = self._sim.orientation(self._body_id)
         self._tf.sendTransform(tf)
+
+        pose = PoseWithCovarianceStamped()
+        pose.header = point.header
+        pose.pose.pose.position.x, pose.pose.pose.position.y, pose.pose.pose.position.z = x, y, z
+        pose.pose.pose.orientation = r
+        self._pose_pub.publish(pose)
 
         if self._scenario is not None:
             self._publish_scenario(point.header)

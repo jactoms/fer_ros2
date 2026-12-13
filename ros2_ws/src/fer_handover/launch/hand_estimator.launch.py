@@ -27,7 +27,7 @@ def launch_setup(context, *args, **kwargs) -> List[Node]:
         raise ValueError("use_sim_time must be 'true' or 'false'")
     sim_time = {'use_sim_time': use_sim_time == 'true'}
 
-    estimator = {'input_frame': 'hand_noisy' if faults else 'hand'}
+    estimator = {'input_topic': '/hand_noisy/pose'} if faults else {}
     if horizon:
         estimator['horizon'] = float(horizon)
     nodes = [
@@ -70,7 +70,8 @@ def generate_launch_description() -> LaunchDescription:
                         'time.'),
         DeclareLaunchArgument(
             'faults', default_value='false',
-            description='true: start hand_faults (hand -> hand_noisy) and filter hand_noisy.'),
+            description='true: start hand_faults (/hand/pose -> /hand_noisy/pose) and filter '
+                        'its output.'),
         DeclareLaunchArgument(
             'horizon', default_value='',
             description="Prediction horizon of hand_predicted in s; '' keeps params_file."),
