@@ -7,6 +7,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
@@ -17,6 +18,7 @@
 #include "fer_interfaces/msg/joint_configuration.hpp"
 #include "fer_interfaces/msg/outcome.hpp"
 #include "fer_moveit/core/checks.hpp"
+#include "nav_msgs/msg/odometry.hpp"
 #include "tf2/exceptions.h"
 #include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 
@@ -233,9 +235,9 @@ void MotionServer::execute_follow(
       throw Interrupted();
     }
     check_speed(goal->speed_scaling);
-    if (goal->target_frame.empty())
+    if (goal->target_topic.empty())
     {
-      throw MotionError(Outcome::INVALID_GOAL, "target_frame is empty");
+      throw MotionError(Outcome::INVALID_GOAL, "target_topic is empty");
     }
     if (!(goal->target_timeout > 0.0))
     {
@@ -307,37 +309,107 @@ void MotionServer::follow(
   {
     gains.stop_rotation_acceleration = streamer.stop_rotation_acceleration();
   }
+  const Eigen::Vector3d offset_vector(goal.offset.x, goal.offset.y, goal.offset.z);
   Eigen::Isometry3d offset = Eigen::Isometry3d::Identity();
-  offset.translation() = Eigen::Vector3d(goal.offset.x, goal.offset.y, goal.offset.z);
+  offset.translation() = offset_vector;
 
-  geometry_msgs::msg::TransformStamped target;
-  try
+  // The target: the newest nav_msgs/Odometry on target_topic (subscribed for this goal only).
+  struct Latest
   {
-    target = tf_buffer_->lookupTransform(BASE_FRAME, goal.target_frame, tf2::TimePointZero);
-  }
-  catch (const tf2::TransformException & e)
+    std::mutex mutex;
+    nav_msgs::msg::Odometry::ConstSharedPtr message;
+  };
+  const auto latest = std::make_shared<Latest>();
+  rclcpp::SubscriptionOptions sub_options;
+  sub_options.callback_group = group_;
+  const auto subscription = node_->create_subscription<nav_msgs::msg::Odometry>(
+    goal.target_topic, rclcpp::QoS(10),
+    [latest](nav_msgs::msg::Odometry::ConstSharedPtr msg)
+    {
+      std::lock_guard<std::mutex> lock(latest->mutex);
+      latest->message = msg;
+    },
+    sub_options);
+  const auto newest = [&latest]
   {
-    throw MotionError(
-      Outcome::NOT_FOUND, "target frame '" + goal.target_frame + "' not in TF: " + e.what());
+    std::lock_guard<std::mutex> lock(latest->mutex);
+    return latest->message;
+  };
+  // Pose in base, velocity and angular velocity in base (the twist comes in child_frame_id).
+  struct TargetSample
+  {
+    double stamp{0.0};
+    Eigen::Isometry3d pose{Eigen::Isometry3d::Identity()};
+    Eigen::Vector3d velocity{Eigen::Vector3d::Zero()};
+    Eigen::Vector3d angular_velocity{Eigen::Vector3d::Zero()};
+  };
+  const auto in_base = [this, &goal](const nav_msgs::msg::Odometry & msg)
+  {
+    TargetSample sample;
+    sample.stamp = rclcpp::Time(msg.header.stamp).seconds();
+    const auto & p = msg.pose.pose.position;
+    const auto & o = msg.pose.pose.orientation;
+    Eigen::Isometry3d pose = Eigen::Isometry3d::Identity();
+    pose.translation() = Eigen::Vector3d(p.x, p.y, p.z);
+    pose.linear() = Eigen::Quaterniond(o.w, o.x, o.y, o.z).normalized().toRotationMatrix();
+    if (!msg.header.frame_id.empty() && msg.header.frame_id != BASE_FRAME)
+    {
+      try
+      {
+        pose =
+          to_eigen(tf_buffer_->lookupTransform(BASE_FRAME, msg.header.frame_id, tf2::TimePointZero)
+                     .transform) *
+          pose;
+      }
+      catch (const tf2::TransformException & e)
+      {
+        throw MotionError(
+          Outcome::NOT_FOUND, "target on '" + goal.target_topic + "': no TF base -> " +
+                                msg.header.frame_id + ": " + e.what());
+      }
+    }
+    sample.pose = pose;
+    const auto & v = msg.twist.twist.linear;
+    const auto & w = msg.twist.twist.angular;
+    sample.velocity = pose.linear() * Eigen::Vector3d(v.x, v.y, v.z);
+    sample.angular_velocity = pose.linear() * Eigen::Vector3d(w.x, w.y, w.z);
+    return sample;
+  };
+
+  // Wait for the first target message, at most target_timeout.
+  const auto wait_until =
+    std::chrono::steady_clock::now() + std::chrono::duration<double>(goal.target_timeout);
+  nav_msgs::msg::Odometry::ConstSharedPtr message = newest();
+  while (!message)
+  {
+    if (interrupted())
+    {
+      throw Interrupted();
+    }
+    if (std::chrono::steady_clock::now() > wait_until)
+    {
+      throw MotionError(
+        Outcome::NOT_FOUND, "no target on '" + goal.target_topic + "' within " +
+                              std::to_string(goal.target_timeout) + " s");
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    message = newest();
   }
+  TargetSample target = in_base(*message);
   // HOLD keeps the TCP orientation of now and the offset in the target frame of now; FULL turns
   // both as the target turns from now (follow_goal()).
   const bool full = goal.orientation_mode == Follow::Goal::ORIENTATION_FULL;
   const OrientationMode mode = full ? OrientationMode::FULL : OrientationMode::HOLD;
-  const Eigen::Matrix3d target_start = to_eigen(target.transform).linear();
+  const Eigen::Matrix3d target_start = target.pose.linear();
   const Eigen::Isometry3d start = lookup(TCP_FRAME);
   const Eigen::Matrix3d tcp_start = start.linear();
 
-  // Velocity of the goal point (with FULL it also moves as the offset turns) and angular
-  // velocity of the target (= of the goal orientation with FULL), from the target's samples.
-  VelocityEstimator goal_velocity(follow_velocity_time_constant_);
-  AngularVelocityEstimator target_angular_velocity(follow_velocity_time_constant_);
   streamer.start(goal.speed_scaling);
   RCLCPP_INFO(
     node_->get_logger(),
     "follow: '%s', orientation %s, speed_scaling %.2f (of the joint velocity limits), approach "
     "acceleration %.2f m/s²%s, stop-safe %.2f m/s² / %.2f rad/s²%s",
-    goal.target_frame.c_str(), full ? "FULL" : "HOLD", goal.speed_scaling,
+    goal.target_topic.c_str(), full ? "FULL" : "HOLD", goal.speed_scaling,
     gains.approach_acceleration, gains.approach_acceleration > 0.0 ? "" : " (off: proportional)",
     gains.stop_acceleration, gains.stop_rotation_acceleration,
     gains.stop_acceleration > 0.0 || gains.stop_rotation_acceleration > 0.0 ? "" : " (off)");
@@ -345,6 +417,7 @@ void MotionServer::follow(
   const auto period = rclcpp::Duration::from_seconds(streamer.period());
   auto next = node_->now();
   auto target_seen = next;  // last time the target had a new sample
+  double last_stamp = target.stamp;
   auto feedback_due = next;
   std::optional<uint8_t> reported;  // Follow status in the last feedback
   auto last_status = StreamStatus::Code::OK;
@@ -369,33 +442,21 @@ void MotionServer::follow(
     }
     check_robot_mode();
 
-    try
-    {
-      target = tf_buffer_->lookupTransform(BASE_FRAME, goal.target_frame, tf2::TimePointZero);
-    }
-    catch (const tf2::TransformException &)
-    {
-      throw MotionError(Outcome::NOT_FOUND, "target frame '" + goal.target_frame + "' lost");
-    }
-    const Eigen::Isometry3d target_pose = to_eigen(target.transform);
-    // Stamp 0: a static frame, always current. Otherwise the target's own stamps count (only
-    // their differences), so a target on another clock (a tracker's own) still works.
-    const double stamp = rclcpp::Time(target.header.stamp).seconds();
+    target = in_base(*newest());
+    // Stamp 0: a static target, always current. Otherwise the target's own stamps say whether a
+    // sample is new (only their order counts, so a target on another clock still works).
     const auto now = node_->now();
     const Eigen::Isometry3d goal_pose =
-      follow_goal(target_pose, target_start, offset, tcp_start, mode);
-    if (stamp == 0.0 || goal_velocity.update(stamp, goal_pose.translation()))
+      follow_goal(target.pose, target_start, offset, tcp_start, mode);
+    if (target.stamp == 0.0 || target.stamp > last_stamp)
     {
-      if (stamp != 0.0)
-      {
-        target_angular_velocity.update(stamp, target_pose.linear());
-      }
+      last_stamp = target.stamp;
       target_seen = now;
     }
     else if ((now - target_seen).seconds() > goal.target_timeout)
     {
       throw MotionError(
-        Outcome::NOT_FOUND, "target frame '" + goal.target_frame + "' not updated for " +
+        Outcome::NOT_FOUND, "target on '" + goal.target_topic + "' not updated for " +
                               std::to_string(goal.target_timeout) + " s");
     }
 
@@ -419,12 +480,18 @@ void MotionServer::follow(
     command.translation() = held;
     // Feed the target velocity forward only while its samples are fresh: a tracker that stopped
     // sending would otherwise carry the TCP past the last known position until target_timeout.
+    // The goal point's velocity from the target's: with FULL the offset turns with the target, so
+    // the goal point also moves by angular velocity x the turned offset.
     const double target_age = (now - target_seen).seconds();
     const double feedforward = inside ? follow_velocity_fade_.weight(target_age) : 0.0;
-    const Eigen::Vector3d velocity = feedforward * goal_velocity.velocity();
+    const Eigen::Vector3d goal_velocity =
+      full
+        ? Eigen::Vector3d(
+            target.velocity + target.angular_velocity.cross(target.pose.linear() * offset_vector))
+        : target.velocity;
+    const Eigen::Vector3d velocity = feedforward * goal_velocity;
     const Eigen::Vector3d angular_velocity =
-      full ? Eigen::Vector3d(feedforward * target_angular_velocity.velocity())
-           : Eigen::Vector3d::Zero();
+      full ? Eigen::Vector3d(feedforward * target.angular_velocity) : Eigen::Vector3d::Zero();
     const Eigen::Isometry3d tcp = lookup(TCP_FRAME);
     bool braking = false;
     const auto twist = follow_twist(tcp, command, velocity, gains, angular_velocity, &braking);
@@ -595,7 +662,6 @@ MotionServer::MotionServer(
     node->declare_parameter("follow_stop_delay", 0.12),
     node->declare_parameter("follow_feedforward_ahead_band", 0.0),
     node->declare_parameter("follow_feedforward_ahead_min_speed", 0.05)},
-  follow_velocity_time_constant_(node->declare_parameter("follow_velocity_time_constant", 0.05)),
   follow_velocity_fade_{
     node->declare_parameter("follow_velocity_hold", 0.05),
     node->declare_parameter("follow_velocity_fade", 0.05)},

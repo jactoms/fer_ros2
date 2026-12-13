@@ -20,6 +20,7 @@ find_package(moveit_core REQUIRED)
 find_package(moveit_msgs REQUIRED)
 find_package(moveit_ros_planning REQUIRED)
 find_package(moveit_servo REQUIRED)
+find_package(nav_msgs REQUIRED)
 find_package(ruckig REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
@@ -38,6 +39,7 @@ set(dependencies
   moveit_core
   moveit_msgs
   moveit_ros_planning
+  nav_msgs
   sensor_msgs
   std_msgs
   tf2

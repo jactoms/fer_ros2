@@ -196,65 +196,6 @@ Eigen::VectorXd posture_velocity(
   return velocity;
 }
 
-VelocityEstimator::VelocityEstimator(double time_constant) : time_constant_(time_constant) {}
-
-bool VelocityEstimator::update(double t, const Eigen::Vector3d & position)
-{
-  if (has_sample_ && t <= last_t_)
-  {
-    return false;
-  }
-  if (has_sample_)
-  {
-    const double dt = t - last_t_;
-    const Eigen::Vector3d raw = (position - last_position_) / dt;
-    const double alpha = dt / (time_constant_ + dt);
-    velocity_ += alpha * (raw - velocity_);
-  }
-  has_sample_ = true;
-  last_t_ = t;
-  last_position_ = position;
-  return true;
-}
-
-void VelocityEstimator::reset()
-{
-  has_sample_ = false;
-  velocity_.setZero();
-}
-
-AngularVelocityEstimator::AngularVelocityEstimator(double time_constant)
-: time_constant_(time_constant)
-{
-}
-
-bool AngularVelocityEstimator::update(double t, const Eigen::Matrix3d & orientation)
-{
-  if (has_sample_ && t <= last_t_)
-  {
-    return false;
-  }
-  if (has_sample_)
-  {
-    const double dt = t - last_t_;
-    // Rotation from the last sample to this one, in the base frame.
-    const Eigen::AngleAxisd turn(orientation * last_orientation_.transpose());
-    const Eigen::Vector3d raw = turn.angle() * turn.axis() / dt;
-    const double alpha = dt / (time_constant_ + dt);
-    velocity_ += alpha * (raw - velocity_);
-  }
-  has_sample_ = true;
-  last_t_ = t;
-  last_orientation_ = orientation;
-  return true;
-}
-
-void AngularVelocityEstimator::reset()
-{
-  has_sample_ = false;
-  velocity_.setZero();
-}
-
 void VelocityFade::validate() const
 {
   if (!(hold >= 0.0) || !(fade >= 0.0))

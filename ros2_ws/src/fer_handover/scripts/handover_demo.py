@@ -98,7 +98,8 @@ class HandoverDemo(Node):
             while time.monotonic() - t1 < 2.0:
                 rclpy.spin_once(self, timeout_sec=0.1)
         self.release, self.scenario_end = None, None
-        goal = Follow.Goal(target_frame='handover_target', speed_scaling=self.speed_scaling,
+        goal = Follow.Goal(target_topic='/handover_target/odometry',
+                           speed_scaling=self.speed_scaling,
                            orientation_mode=self.mode)
         goal.offset.z = self.offset_z
         t_follow = time.monotonic()

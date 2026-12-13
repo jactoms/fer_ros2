@@ -143,64 +143,6 @@ Eigen::VectorXd posture_velocity(
   const Eigen::MatrixXd & jacobian, const Eigen::VectorXd & q, const Eigen::VectorXd & rest,
   double gain, double max_speed);
 
-/// \brief Velocity of a moving point from its position samples.
-///
-/// Finite difference of consecutive samples, smoothed by a first-order low-pass, as the
-/// fer_track_hand prototype did. Times are the samples' own stamps, so the estimate does not
-/// depend on the clock of whoever reads it.
-class VelocityEstimator
-{
-public:
-  /// \param time_constant s, of the low-pass; 0 = no smoothing.
-  explicit VelocityEstimator(double time_constant);
-
-  /// \brief Add the sample at time \p t (s).
-  /// \return false, and no change, if \p t is not newer than the last sample.
-  bool update(double t, const Eigen::Vector3d & position);
-
-  /// \brief Current estimate; zero until two samples arrived.
-  const Eigen::Vector3d & velocity() const { return velocity_; }
-
-  /// \brief Forget all samples.
-  void reset();
-
-private:
-  double time_constant_;
-  bool has_sample_{false};
-  double last_t_{0.0};
-  Eigen::Vector3d last_position_{Eigen::Vector3d::Zero()};
-  Eigen::Vector3d velocity_{Eigen::Vector3d::Zero()};
-};
-
-/// \brief Angular velocity (base frame) of a turning frame from its orientation samples.
-///
-/// The rotation between consecutive samples (axis * angle, base frame) divided by their time
-/// difference, smoothed by a first-order low-pass: VelocityEstimator for orientations. Valid
-/// while the frame turns less than 180° between two samples.
-class AngularVelocityEstimator
-{
-public:
-  /// \param time_constant s, of the low-pass; 0 = no smoothing.
-  explicit AngularVelocityEstimator(double time_constant);
-
-  /// \brief Add the sample at time \p t (s).
-  /// \return false, and no change, if \p t is not newer than the last sample.
-  bool update(double t, const Eigen::Matrix3d & orientation);
-
-  /// \brief Current estimate (rad/s); zero until two samples arrived.
-  const Eigen::Vector3d & velocity() const { return velocity_; }
-
-  /// \brief Forget all samples.
-  void reset();
-
-private:
-  double time_constant_;
-  bool has_sample_{false};
-  double last_t_{0.0};
-  Eigen::Matrix3d last_orientation_{Eigen::Matrix3d::Identity()};
-  Eigen::Vector3d velocity_{Eigen::Vector3d::Zero()};
-};
-
 /// \brief How much of the target velocity is fed forward when the target's samples get old.
 ///
 /// A tracker that stops sending (dropout, crash) leaves the last velocity estimate behind; fed

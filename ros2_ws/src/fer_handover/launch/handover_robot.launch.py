@@ -10,15 +10,17 @@ cancels it.
 
 Stages:
   A  robot only. Home with MoveToJoints.
-  B  + a static TF frame static_goal at static_goal_xyz in base. Follow it.
+  B  + a static goal at static_goal_xyz in base, published on /static_goal (nav_msgs/Odometry,
+     stamp 0 = static; also TF static_goal for RViz). Follow it.
   C  + the scenario hand without MuJoCo (fer_hand_mjc, backend kinematic, waits for
      /hand_mjc/start), the hand estimator, the handover target and the success detector.
-     Follow handover_target. Nobody within reach.
-  D  robot only, standing still. The tracker publishes TF base -> hand. Record; fer_handover
-     does not run, so the bag holds only the raw hand.
+     Follow /handover_target/odometry. Nobody within reach.
+  D  robot only, standing still. The tracker bridge publishes the hand on tracker_topic
+     (geometry_msgs/PoseWithCovarianceStamped, in base or a frame TF knows). Record;
+     fer_handover does not run, so the bag holds only the raw hand.
   E  + the hand estimator, the handover target and the success detector on the tracker's hand.
-     Follow hand_filtered.
-  F  as E. Follow handover_target (anticipation v1).
+     Follow /hand_estimator/odometry.
+  F  as E. Follow /handover_target/odometry (anticipation v1).
 
 The robot setup, logged at start with a NON-DEFAULT warning for every difference from the package
 defaults:
@@ -49,7 +51,8 @@ from typing import Dict, List
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction
+from launch.actions import (DeclareLaunchArgument, ExecuteProcess, IncludeLaunchDescription,
+                            OpaqueFunction)
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 import launch.logging
 from launch_ros.actions import Node
@@ -67,12 +70,12 @@ MOTION = {
 }
 MOTION_REPORTED = ('follow_max_speed', 'follow_workspace_min', 'follow_workspace_max',
                    'follow_workspace_reach_radius')
-TARGET_FRAME = {'B': 'static_goal', 'C': 'handover_target', 'E': 'hand_filtered',
-                'F': 'handover_target'}
+TARGET_TOPIC = {'B': '/static_goal', 'C': '/handover_target/odometry',
+                'E': '/hand_estimator/odometry', 'F': '/handover_target/odometry'}
 RECORD_TOPICS = ['/tf', '/tf_static', '/joint_states', '/motion/follow/_action/feedback',
-                 '/motion/follow/_action/status', '/hand_estimator/pose', '/hand_estimator/twist',
-                 '/handover_target/state', '/handover_settled/state', '/handover/release',
-                 '/hand_mjc/event']
+                 '/motion/follow/_action/status', '/hand_estimator/odometry',
+                 '/handover_target/odometry', '/handover_target/state', '/handover_settled/state',
+                 '/handover/release', '/hand_mjc/event']
 
 
 def _share(pkg: str, *path: str) -> str:
@@ -132,8 +135,8 @@ def _commands(stage: str, setup: Dict) -> List[str]:
     home = ('ros2 action send_goal /motion/move_to_joints fer_interfaces/action/MoveToJoints '
             f'"{{joints: {{positions: {HOME}}}, speed_scaling: {setup["home_speed_scaling"]}}}"')
     lines = [f'home: {home}']
-    if stage in TARGET_FRAME:
-        goal = (f'{{target_frame: {TARGET_FRAME[stage]}, '
+    if stage in TARGET_TOPIC:
+        goal = (f'{{target_topic: {TARGET_TOPIC[stage]}, '
                 f'speed_scaling: {setup["speed_scaling"]}, '
                 f'orientation_mode: {1 if setup["orientation_mode"] == "full" else 0}, '
                 f'offset: {{z: {setup["offset_z"]}}}}}')
@@ -145,7 +148,8 @@ def _commands(stage: str, setup: Dict) -> List[str]:
     if stage in ('C', 'E', 'F'):
         lines.append('release by hand (release_source manual): ros2 topic pub --once '
                      '/handover/release std_msgs/msg/Header "{frame_id: manual}"')
-    topics = ' '.join(RECORD_TOPICS + (['<tracker topic>'] if stage in ('D', 'E', 'F') else []))
+    topics = ' '.join(RECORD_TOPICS
+                      + ([setup['tracker_topic']] if stage in ('D', 'E', 'F') else []))
     lines.append(f'record: ros2 bag record --include-hidden-topics -o <bag name> {topics}')
     return lines
 
@@ -174,6 +178,7 @@ def launch_setup(context, robot_args, hand_args):
     setup = {'stage': stage, 'hardware': hardware, 'robot': with_robot,
              'speed_scaling': speed, 'home_speed_scaling': home_speed, 'orientation_mode': mode,
              'offset_z': float(get('offset_z')), 'use_sim_time': clock['use_sim_time'],
+             'tracker_topic': get('tracker_topic'),
              'motion_server': {}, 'handover': {}}
     nodes = []
 
@@ -203,6 +208,14 @@ def launch_setup(context, robot_args, hand_args):
             arguments=['--x', str(xyz[0]), '--y', str(xyz[1]), '--z', str(xyz[2]),
                        '--frame-id', 'base', '--child-frame-id', 'static_goal'],
             parameters=[clock]))
+        # Follow's target: the same point as nav_msgs/Odometry, stamp 0 (static, always current).
+        odometry = (f'{{header: {{frame_id: base}}, child_frame_id: static_goal, pose: {{pose: '
+                    f'{{position: {{x: {xyz[0]}, y: {xyz[1]}, z: {xyz[2]}}}, '
+                    f'orientation: {{w: 1.0}}}}}}}}')
+        nodes.append(ExecuteProcess(
+            cmd=['ros2', 'topic', 'pub', '-r', '20', '/static_goal', 'nav_msgs/msg/Odometry',
+                 odometry],
+            name='static_goal_topic', output='log'))
 
     if stage == 'C':
         hand = {a.name: get(a.name) for a in hand_args}
@@ -235,7 +248,8 @@ def launch_setup(context, robot_args, hand_args):
         nodes += [
             Node(package='fer_handover', executable='hand_estimator', name='hand_estimator',
                  output='both', arguments=log,
-                 parameters=[params_file, {'input_frame': 'hand'}, clock]),
+                 parameters=[params_file, {'input_topic': '/hand_mjc/pose' if stage == 'C'
+                                           else get('tracker_topic')}, clock]),
             Node(package='fer_handover', executable='handover_target', name='handover_target',
                  output='both', arguments=log,
                  parameters=[params_file, {'offset': offset,
@@ -297,6 +311,9 @@ def generate_launch_description() -> LaunchDescription:
         DeclareLaunchArgument('scenario', default_value='R5_slow_reach', choices=_scenarios(),
                               description='Stage C: hand scenario (fer_hand_mjc/scenarios).'),
         DeclareLaunchArgument('seed', default_value='1', description='Stage C: scenario seed.'),
+        DeclareLaunchArgument('tracker_topic', default_value='/hand/pose',
+                              description="Stages D-F: the tracker bridge's hand measurements "
+                                          '(geometry_msgs/PoseWithCovarianceStamped).'),
         DeclareLaunchArgument('retreat_reference', default_value='person',
                               choices=['base', 'reach_start', 'person'],
                               description="Stop rules' reference (robot setup person; package "

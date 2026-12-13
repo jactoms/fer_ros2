@@ -1,10 +1,12 @@
 # Follow.action
-# Keeps the TCP (fer_hand_tcp) at `offset` relative to a moving TF frame until the goal is
-# cancelled. The target is read from TF again in every control cycle.
+# Keeps the TCP (fer_hand_tcp) at `offset` relative to a moving target until the goal is
+# cancelled. The target arrives on a topic as nav_msgs/Odometry: its pose (in header.frame_id;
+# another frame than base is transformed with TF) and its velocity (in child_frame_id, the
+# Odometry convention), which is fed forward. Stamp 0: a static target, always current.
 
-string target_frame                 # TF frame to follow, e.g. "hand"
-geometry_msgs/Vector3 offset        # m; TCP position in target_frame (see orientation_mode);
-                                    # zero: TCP at the frame origin
+string target_topic                 # nav_msgs/Odometry topic, e.g. "/handover_target/odometry"
+geometry_msgs/Vector3 offset        # m; TCP position in the target's frame (see
+                                    # orientation_mode); zero: TCP at the target
 # How the TCP orientation follows the target's:
 uint8 ORIENTATION_HOLD=0            # TCP keeps its goal-start orientation; the target's turning
                                     # is ignored, also for the offset position (taken in the

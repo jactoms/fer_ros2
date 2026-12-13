@@ -88,8 +88,10 @@ Every implementation of an interface passes the contract test of its server pack
   turned 180° about the vertical.
 - **CheckReachable:** plans the chained targets without moving; the first starts at the
   current state. Returns the joint configuration at each target.
-- **Follow:** the exception to the frame rule above. `target_frame` is looked up in TF in
-  every control cycle, so the TCP follows the frame while it moves. The goal has no end of
+- **Follow:** the exception to the frame rule above. The target arrives on `target_topic` as
+  `nav_msgs/Odometry` (pose in its `header.frame_id`, transformed to `base` with TF if needed;
+  velocity in `child_frame_id`, fed forward); the newest message is used in every control
+  cycle, so the TCP follows the target while it moves. The goal has no end of
   its own: it runs until it is cancelled or replaced (`CANCELLED` once the arm is at rest,
   the normal end), or until the target is lost. A target that does not exist at goal start,
   or that is older than `target_timeout`, stops the arm and ends `NOT_FOUND`. The backend

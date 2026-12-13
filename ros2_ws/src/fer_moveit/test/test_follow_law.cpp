@@ -566,221 +566,6 @@ TEST(FollowLaw, AheadBandKeepsADelayedArmFromRunningPastASidewaysReach)
   EXPECT_LT(with, 0.02) << with;
 }
 
-TEST(AngularVelocityEstimator, ZeroUntilTwoSamples)
-{
-  AngularVelocityEstimator estimator(0.0);
-  EXPECT_TRUE(estimator.update(0.0, turn(0.3, Eigen::Vector3d::UnitX())));
-  EXPECT_NEAR(estimator.velocity().norm(), 0.0, 1e-12);
-}
-
-TEST(AngularVelocityEstimator, FindsAConstantTurnRateAboutAnyAxis)
-{
-  // 1 s at 100 Hz turning at 1.5 rad/s about (1, 1, 0), from a turned start orientation: the
-  // angular velocity is in the base frame.
-  AngularVelocityEstimator estimator(0.05);
-  const Eigen::Vector3d axis = Eigen::Vector3d(1, 1, 0).normalized();
-  const Eigen::Matrix3d start = turn(0.8, Eigen::Vector3d::UnitZ());
-  for (int i = 0; i <= 100; ++i)
-  {
-    const double t = 0.01 * i;
-    estimator.update(t, turn(1.5 * t, axis) * start);
-  }
-  EXPECT_TRUE(estimator.velocity().isApprox(1.5 * axis, 1e-6));
-}
-
-TEST(AngularVelocityEstimator, IgnoresSamplesThatAreNotNewerAndResets)
-{
-  AngularVelocityEstimator estimator(0.0);
-  estimator.update(1.0, Eigen::Matrix3d::Identity());
-  estimator.update(1.1, turn(0.02, Eigen::Vector3d::UnitY()));
-  EXPECT_FALSE(estimator.update(1.1, turn(2.0, Eigen::Vector3d::UnitX())));  // same stamp
-  EXPECT_FALSE(estimator.update(1.0, turn(2.0, Eigen::Vector3d::UnitX())));  // older
-  EXPECT_TRUE(estimator.velocity().isApprox(Eigen::Vector3d(0, 0.2, 0), 1e-9));
-  estimator.reset();
-  EXPECT_NEAR(estimator.velocity().norm(), 0.0, 1e-12);
-  EXPECT_TRUE(estimator.update(0.0, Eigen::Matrix3d::Identity()));  // old stamps fine again
-}
-
-TEST(VelocityEstimator, ZeroUntilTwoSamples)
-{
-  VelocityEstimator estimator(0.0);
-  EXPECT_TRUE(estimator.update(0.0, Eigen::Vector3d(1, 2, 3)));
-  EXPECT_NEAR(estimator.velocity().norm(), 0.0, 1e-12);
-}
-
-TEST(VelocityEstimator, FindsAConstantVelocity)
-{
-  VelocityEstimator estimator(0.05);
-  for (int i = 0; i <= 100; ++i)  // 1 s at 100 Hz, moving at 0.1 m/s in y
-  {
-    const double t = 0.01 * i;
-    estimator.update(t, Eigen::Vector3d(0.5, 0.1 * t, 0.5));
-  }
-  EXPECT_NEAR(estimator.velocity().y(), 0.1, 1e-6);
-  EXPECT_NEAR(estimator.velocity().x(), 0.0, 1e-12);
-}
-
-TEST(VelocityEstimator, IgnoresSamplesThatAreNotNewer)
-{
-  VelocityEstimator estimator(0.0);
-  estimator.update(1.0, Eigen::Vector3d(0, 0, 0));
-  estimator.update(1.1, Eigen::Vector3d(0.01, 0, 0));
-  EXPECT_FALSE(estimator.update(1.1, Eigen::Vector3d(5, 5, 5)));  // same stamp again
-  EXPECT_FALSE(estimator.update(1.0, Eigen::Vector3d(5, 5, 5)));  // older
-  EXPECT_NEAR(estimator.velocity().x(), 0.1, 1e-9);
-}
-
-namespace
-{
-
-/// Feed \p detector at 100 Hz from \p from to \p to (s): commanded speed \p command along x,
-/// the TCP moving along x at \p speed from \p x0. \return the first time update() was true, or
-/// -1.
-double run_stall(
-  StallDetector & detector, double from, double to, double command, double speed, double x0 = 0.0)
-{
-  for (int i = static_cast<int>(std::lround(from * 100.0)); i <= std::lround(to * 100.0); ++i)
-  {
-    const double t = 0.01 * i;
-    if (detector.update(
-          t, Eigen::Vector3d(command, 0.0, 0.0),
-          Eigen::Vector3d(x0 + speed * (t - from), 0.0, 0.5)))
-    {
-      return t;
-    }
-  }
-  return -1.0;
-}
-
-}  // namespace
-
-TEST(StallDetector, TcpThatMovesAsCommandedIsNotStalled)
-{
-  StallDetector detector({});
-  EXPECT_LT(run_stall(detector, 0.0, 5.0, 0.1, 0.1), 0.0);
-  EXPECT_NEAR(detector.commanded_speed(), 0.1, 1e-9);
-  EXPECT_NEAR(detector.measured_speed(), 0.1, 1e-6);
-}
-
-TEST(StallDetector, StillTcpUnderACommandIsStalledAfterWindowAndTimeout)
-{
-  StallDetector detector({});  // window 0.5 s, timeout 1.5 s
-  const double stalled_at = run_stall(detector, 0.0, 5.0, 0.1, 0.0);
-  EXPECT_NEAR(stalled_at, 2.0, 0.015);  // judged from 0.5 s on, stalled 1.5 s later
-  EXPECT_NEAR(detector.measured_speed(), 0.0, 1e-12);
-}
-
-TEST(StallDetector, CrawlBelowTheRatioIsStalledAboveItIsNot)
-{
-  StallDetector crawl({});
-  EXPECT_GT(run_stall(crawl, 0.0, 5.0, 0.1, 0.01), 0.0);  // 10 % of the command
-  StallDetector slow({});
-  EXPECT_LT(run_stall(slow, 0.0, 5.0, 0.1, 0.03), 0.0);  // 30 %: slow, but it follows
-}
-
-TEST(StallDetector, BackAndForthWithAPeriodOfTheWindowIsNotStalled)
-{
-  // A waving hand at 2 Hz (period = window): the TCP follows it, so it ends every window where
-  // it started. The command nets out to zero as well, so nothing is judged.
-  StallDetector detector({});
-  const double w = 2.0 * M_PI * 2.0, a = 0.02;  // 2 Hz, +-2 cm: up to 0.25 m/s
-  for (int i = 0; i <= 500; ++i)
-  {
-    const double t = 0.01 * i;
-    EXPECT_FALSE(detector.update(
-      t, Eigen::Vector3d(0.0, a * w * std::cos(w * t), 0.0),
-      Eigen::Vector3d(0.4, a * std::sin(w * t), 0.5)))
-      << "at t = " << t;
-  }
-  EXPECT_LT(detector.commanded_speed(), 0.03);
-}
-
-TEST(StallDetector, BackAndForthAroundAStuckTcpThatIsCommandedAwayIsStalled)
-{
-  // The same wave, on top of a steady 0.1 m/s command in x that the TCP never follows.
-  StallDetector detector({});
-  const double w = 2.0 * M_PI * 2.0, a = 0.02;
-  double fired = -1.0;
-  for (int i = 0; i <= 500 && fired < 0.0; ++i)
-  {
-    const double t = 0.01 * i;
-    if (detector.update(
-          t, Eigen::Vector3d(0.1, a * w * std::cos(w * t), 0.0), Eigen::Vector3d(0.4, 0.0, 0.5)))
-    {
-      fired = t;
-    }
-  }
-  EXPECT_NEAR(fired, 2.0, 0.015);
-}
-
-TEST(StallDetector, MotionAcrossTheCommandIsNoProgress)
-{
-  // Commanded along x, the TCP slides along y as fast: it does not get where it is sent.
-  StallDetector detector({});
-  double fired = -1.0;
-  for (int i = 0; i <= 500 && fired < 0.0; ++i)
-  {
-    const double t = 0.01 * i;
-    if (detector.update(t, Eigen::Vector3d(0.1, 0.0, 0.0), Eigen::Vector3d(0.4, 0.1 * t, 0.5)))
-    {
-      fired = t;
-    }
-  }
-  EXPECT_NEAR(fired, 2.0, 0.015);
-  EXPECT_NEAR(detector.measured_speed(), 0.0, 1e-9);
-}
-
-TEST(StallDetector, CommandsBelowMinSpeedAreNotJudged)
-{
-  StallDetector detector({});  // min_speed 0.03 m/s
-  EXPECT_LT(run_stall(detector, 0.0, 5.0, 0.02, 0.0), 0.0);
-}
-
-TEST(StallDetector, ShortStallIsRiddenOutAndTheTimerStartsAgain)
-{
-  StallDetector detector({});
-  EXPECT_LT(run_stall(detector, 0.0, 1.0, 0.1, 0.1), 0.0);        // moving
-  EXPECT_LT(run_stall(detector, 1.01, 2.0, 0.1, 0.0, 0.1), 0.0);  // still for 1 s
-  EXPECT_LT(run_stall(detector, 2.01, 3.0, 0.1, 0.1, 0.1), 0.0);  // moving again
-  // Still again: the 1.5 s count starts anew, once the window shows the stop (~0.4 s).
-  const double stalled_at = run_stall(detector, 3.01, 6.0, 0.1, 0.0, 0.2);
-  EXPECT_GT(stalled_at, 3.01 + 1.5);
-  EXPECT_LT(stalled_at, 3.01 + 0.5 + 1.5 + 0.02);
-}
-
-TEST(StallDetector, ResetForgetsTheHistory)
-{
-  StallDetector detector({});
-  run_stall(detector, 0.0, 1.9, 0.1, 0.0);  // almost stalled
-  detector.reset();
-  EXPECT_LT(run_stall(detector, 2.0, 2.4, 0.1, 0.0), 0.0);  // window not full again yet
-  EXPECT_NEAR(detector.commanded_speed(), 0.0, 1e-12);
-}
-
-TEST(StallDetector, RejectsInvalidLimits)
-{
-  StallLimits no_window;
-  no_window.window = 0.0;
-  EXPECT_THROW(StallDetector{no_window}, std::invalid_argument);
-  StallLimits ratio_one;
-  ratio_one.min_ratio = 1.0;
-  EXPECT_THROW(StallDetector{ratio_one}, std::invalid_argument);
-  StallLimits no_timeout;
-  no_timeout.timeout = -1.0;
-  EXPECT_THROW(StallDetector{no_timeout}, std::invalid_argument);
-}
-
-TEST(VelocityEstimator, ResetForgetsTheSamples)
-{
-  VelocityEstimator estimator(0.0);
-  estimator.update(0.0, Eigen::Vector3d(0, 0, 0));
-  estimator.update(0.1, Eigen::Vector3d(0.01, 0, 0));
-  estimator.reset();
-  EXPECT_NEAR(estimator.velocity().norm(), 0.0, 1e-12);
-  EXPECT_TRUE(estimator.update(0.0, Eigen::Vector3d(9, 9, 9)));  // old stamps are fine again
-  EXPECT_NEAR(estimator.velocity().norm(), 0.0, 1e-12);
-}
-
 TEST(VelocityFade, FullUpToHoldThenLinearToZero)
 {
   const VelocityFade fade{0.05, 0.10};
@@ -815,7 +600,8 @@ namespace
 {
 
 // Kinematic loop at 100 Hz: the TCP moves exactly as commanded. The target moves at 0.1 m/s in
-// x, sampled every cycle, and stops sending at t = 1 s (last position x = 0.1). The loop runs
+// x, sent every cycle with its velocity (as Follow's target messages carry it), and stops sending
+// at t = 1 s (last position x = 0.1; the last velocity stays 0.1 m/s). The loop runs
 // on to t = 1.5 s, where target_timeout 0.5 s would end Follow.
 // \return how far the TCP got past the last target position (m).
 double overshoot_after_dropout(const VelocityFade & fade)
@@ -823,7 +609,7 @@ double overshoot_after_dropout(const VelocityFade & fade)
   FollowGains gains;       // 2/s
   gains.max_speed = 0.25;  // as when this case was measured; the hand is slower anyway
   const double dt = 0.01;
-  VelocityEstimator estimator(0.05);
+  Eigen::Vector3d last_velocity = Eigen::Vector3d::Zero();
   double tcp = 0.0;
   double target = 0.0;
   double seen = 0.0;
@@ -834,10 +620,10 @@ double overshoot_after_dropout(const VelocityFade & fade)
     if (t <= 1.0 + 1e-9)
     {
       target = 0.1 * t;
-      estimator.update(t, Eigen::Vector3d(target, 0, 0));
+      last_velocity = Eigen::Vector3d(0.1, 0, 0);
       seen = t;
     }
-    const Eigen::Vector3d velocity = fade.weight(t - seen) * estimator.velocity();
+    const Eigen::Vector3d velocity = fade.weight(t - seen) * last_velocity;
     tcp += follow_twist(at(tcp, 0, 0), at(target, 0, 0), velocity, gains)(0) * dt;
     furthest = std::max(furthest, tcp);
   }

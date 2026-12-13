@@ -174,7 +174,7 @@ never executes.
 
 ### Follow (`/motion/follow`)
 
-Keeps the TCP at a fixed offset from a moving TF frame (e.g. a tracked hand) until the client
+Keeps the TCP at a fixed offset from a moving target (e.g. a tracked hand) until the client
 cancels. No planning: every 10 ms the server computes a TCP velocity, MoveIt Servo (run as a
 library in the server's process, `adapters/servo_streamer`) turns it into a joint step, Ruckig
 (`core/joint_shaper`) shapes it within velocity, acceleration and jerk limits, and the result
@@ -186,8 +186,8 @@ MuJoCo.
 
 | Field | Default | Meaning |
 |---|---|---|
-| `target_frame` | – | TF frame to follow, read again every cycle (the hand, or `fer_handover`'s `hand_filtered` / `handover_target`) |
-| `offset` | zero | `Vector3`, m: TCP position in `target_frame` (e.g. z 0.1 = 10 cm above the hand) |
+| `target_topic` | – | `nav_msgs/Odometry` topic of the target (e.g. `fer_handover`'s `/handover_target/odometry` or `/hand_estimator/odometry`): pose in `header.frame_id` (another frame than `base` is transformed with TF), velocity and angular velocity in `child_frame_id` (the Odometry convention); stamp 0 = a static target, always current. Subscribed for the goal only |
+| `offset` | zero | `Vector3`, m: TCP position in the target's frame (e.g. z 0.1 = 10 cm above the hand) |
 | `orientation_mode` | `ORIENTATION_HOLD` (0) | `HOLD`: the TCP keeps its goal-start orientation and the target's turning is ignored, also for the offset (taken in the target's goal-start frame). `FULL` (1): the TCP turns as the target turns from its goal-start orientation, and the offset turns with it. Other values → `INVALID_GOAL` |
 | `speed_scaling` | 0 (refused) | (0, 1], required: the default 0 ends `INVALID_GOAL`, so a goal that leaves it out never runs at full speed. Fraction of the shaping profile's joint velocity limits for this goal (acceleration and jerk unchanged), as for planned moves. Below 1 the whole arm is slower and the TCP can fall behind a moving hand. Ignored (warning) with profile `off` |
 | `target_timeout` | 0.5 s | target not updated this long → `NOT_FOUND` |
@@ -204,9 +204,10 @@ why the arm is not approaching reads `status`, not its own copy of the workspace
 
 **Each cycle:**
 
-1. Look up the target in `base`. Its own stamps decide whether a sample is new (only their
-   differences count, so a tracker on its own clock works too); stamp 0 = a static frame,
-   always current.
+1. Take the newest target message, its pose in `base` and its velocity turned into `base`. Its
+   own stamps decide whether a sample is new (only their order counts, so a target on its own
+   clock works too); stamp 0 = a static target, always current. At goal start it waits for the
+   first message at most `target_timeout`.
 2. Goal (`core/follow_law` `follow_goal()`, R0 / Q0 the target / TCP orientation at goal start,
    R the target's now): `HOLD` position target + R0 · offset, orientation Q0; `FULL` position
    target + R · offset, orientation R · R0ᵀ · Q0. Both are the same pose at goal start, so the
@@ -226,10 +227,9 @@ why the arm is not approaching reads `status`, not its own copy of the workspace
    goal's current position, reaction delay included (`core/follow_law` `stoppable_speed()`);
    likewise for the rotation. Angular velocity ω = ω_goal + `follow_rotation_gain` ×
    (rotation TCP → goal, axis × angle), capped at `follow_max_rotation_speed` only if set. The
-   goal-point velocity v_goal (finite difference of the goal position, low-pass
-   `follow_velocity_time_constant`; with `FULL` it includes the turning offset) and, with `FULL`,
-   the target's angular velocity ω_goal (same estimate on its orientation) are fed forward only
-   while the target is fresh:
+   goal-point velocity v_goal (the target's velocity from its message; with `FULL` plus
+   ω × the turned offset) and, with `FULL`, the target's angular velocity ω_goal (from its
+   message) are fed forward only while the target is fresh (nothing is differentiated here):
    in full for `follow_velocity_hold`, then faded to 0 over `follow_velocity_fade`. A tracker
    that stops sending does not carry the TCP on. **Feed-forward only behind the goal**
    (`follow_feedforward_ahead_band` > 0, default 0 = off): v_goal is weighted by
@@ -269,9 +269,9 @@ shaping limits; if it does not come to rest within `rest_timeout`: `EXECUTION_FA
 | Outcome | When |
 |---|---|
 | `CANCELLED` | the normal end: cancelled by the client, or replaced by a newer goal on any `/motion/*` action |
-| `INVALID_GOAL` | `speed_scaling` outside (0, 1], empty `target_frame`, `target_timeout` ≤ 0, unknown `orientation_mode` |
+| `INVALID_GOAL` | `speed_scaling` outside (0, 1], empty `target_topic`, `target_timeout` ≤ 0, unknown `orientation_mode` |
 | `UNSUPPORTED` | `hardware:=mock` (no effort controller, no streamer) |
-| `NOT_FOUND` | target frame not in TF at the start, lost, or not updated for `target_timeout` |
+| `NOT_FOUND` | no message on `target_topic` within `target_timeout` at the start, its frame not in TF, or not updated for `target_timeout` |
 | `UNREACHABLE` | **halt watchdog:** Servo reports a halt (collision, singularity, joint bound) for `follow_halt_timeout`; **stall watchdog:** over `follow_stall_window`, the TCP moves along the commanded direction at less than `follow_stall_ratio` of the commanded speed for `follow_stall_timeout` (Servo can slow down towards a singularity without ever reporting a halt). Commands below `follow_stall_min_speed` are not judged |
 | `EXECUTION_FAILED` | Servo returned an invalid state; nobody listens on the controller topic (within 2 s); the arm did not come to rest |
 | `TIMEOUT` | no current joint state at the start |
@@ -350,7 +350,6 @@ Follow (`/motion/follow`):
 | `follow_rotation_gain`, `follow_max_rotation_speed` | 2.0 1/s, 0 | the same for the orientation (towards the goal orientation of `orientation_mode`); cap in rad/s, 0 = no cap |
 | `follow_approach_acceleration` | −1 | brake-aware approach: correction ≤ √(2a·d). < 0 = the active profile's `approach_acceleration`; 0 = off (plain proportional); > 0 = this value for every profile |
 | `follow_stop_acceleration`, `follow_stop_rotation_acceleration`, `follow_stop_delay` | −1, −1, 0.12 s | stop-safe: the whole command towards the goal (feed-forward included) ≤ the speed from which the TCP can still stop before the goal's current pose, v·delay + v²/(2a) ≤ distance (angle about the error axis). < 0 = the active profile's `stop_acceleration` / `stop_rotation_acceleration` (conservative 0.5 m/s² / 2 rad/s², max_sim90 1.5 / 6); 0 = off; > 0 = this value for every profile. Removes the overshoot when a fast hand stops (L1 20 cm slide: max_sim90 65 → 1 mm, conservative 114 → 0 mm; N4 46° turn: 11.6 → 1.3°). Costs lag while the hand keeps moving (sine 0.3 m/s: 19 → 36 mm); arrival after a reach unchanged |
-| `follow_velocity_time_constant` | 0.05 s | low-pass of the target velocity estimate |
 | `follow_velocity_hold`, `follow_velocity_fade` | 0.05 s, 0.05 s | feedforward in full while the newest target sample is this old, then faded to 0 |
 | `follow_feedback_period` | 0.1 s | feedback rate |
 | `follow_workspace_min`, `follow_workspace_max` | [0.25, −0.30, 0.25], [0.60, 0.30, 0.50] m | box in `base` the goal is kept in |
