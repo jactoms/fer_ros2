@@ -241,9 +241,22 @@ private:
   /// Read Follow's workspace from the motion server's parameters, once; then start the provider.
   void workspace()
   {
-    if (provider_ || pending_)
+    if (provider_)
     {
       return;
+    }
+    // A reply can be lost while the server is starting (its writer not yet matched to this
+    // client): ask again when none came within 2 s.
+    if (pending_)
+    {
+      if (std::chrono::steady_clock::now() - requested_ < std::chrono::seconds(2))
+      {
+        return;
+      }
+      RCLCPP_INFO(
+        get_logger(), "handover_target: no reply from %s yet, asking again",
+        workspace_from_.c_str());
+      pending_ = false;
     }
     if (!workspace_client_->service_is_ready())
     {
@@ -253,12 +266,17 @@ private:
       return;
     }
     pending_ = true;
+    requested_ = std::chrono::steady_clock::now();
     workspace_client_->get_parameters(
       {"follow_workspace_min", "follow_workspace_max", "follow_workspace_reach_center",
        "follow_workspace_reach_radius"},
       [this](std::shared_future<std::vector<rclcpp::Parameter>> future)
       {
         pending_ = false;
+        if (provider_)
+        {
+          return;  // a late reply to an earlier request
+        }
         try
         {
           const auto p = future.get();
@@ -461,6 +479,7 @@ private:
   std::shared_ptr<rclcpp::AsyncParametersClient> workspace_client_;
   rclcpp::TimerBase::SharedPtr workspace_timer_;
   bool pending_{false};
+  std::chrono::steady_clock::time_point requested_;
   tf2_ros::Buffer tf_buffer_;
   tf2_ros::TransformListener tf_listener_;
   tf2_ros::TransformBroadcaster broadcaster_;
