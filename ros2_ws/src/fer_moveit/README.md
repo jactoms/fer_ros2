@@ -137,7 +137,7 @@ of `move_group`: MoveIt plans and executes, the server adds validation, the worl
 | `/trajectory_execution_event` | `"stop"` on cancel or replacement |
 | `/joint_states`, TF | wait for rest; goal pose → `base` |
 | `/franka_robot_state_broadcaster/robot_state` | robot mode (`hardware:=real`) |
-| `/effort_trajectory_controller/joint_trajectory` | Follow: one short joint trajectory every 10 ms |
+| `moveit_servo.command_out_topic` (default `/effort_trajectory_controller/joint_trajectory`) | Follow: one short joint trajectory every 10 ms to this topic. A parameter, not fixed in the code: set it in the parameter file or with the launch argument `command_out_topic` (`motion_server_command_out_topic` in the bringup) |
 | `/monitored_planning_scene` | Follow: Servo's collision check |
 
 From goal to motion:
@@ -327,6 +327,7 @@ ros2 launch fer_moveit fer_moveit_motion_server.launch.py hardware:=mujoco
 | `hardware` | `mujoco` | `real`, `mujoco` or `mock`; `use_sim_time` follows it. `mock` needs `arm_control_type:=position hand_control_type:=position` in the bringup; Follow is `UNSUPPORTED` there |
 | `log_level` | `info` | node log level |
 | `params_file` | `''` | `''` selects `config/fer_moveit_motion_server.yaml` |
+| `command_out_topic` | `''` | joint trajectory topic Follow streams to (`moveit_servo.command_out_topic`); `''` keeps `params_file` (`/effort_trajectory_controller/joint_trajectory`). In `fer_manipulation.launch.py`: `motion_server_command_out_topic` |
 
 `move_group` must run (`fer_move_group.launch.py`) and its arm controller must be active.
 For Follow the launch file also passes the robot model (`moveit_parameters.py`) and the
@@ -365,7 +366,7 @@ Follow (`/motion/follow`):
 | `follow_posture_gain` | 1.0 1/s | posture term; 0 = off |
 | `follow_posture_max_speed` | 0.2 rad/s | cap of the posture velocity (norm) |
 | `follow_posture_rest` | the ready pose | 7 values, rad |
-| `moveit_servo.*` | see the YAML | Servo, run as a library. On the FER keep `publish_joint_velocities: false` (else the JTC rejects every message) and `use_smoothing: false` (else the TCP covers only ~57 % of the commanded motion); `command_out_topic` = the effort JTC; singularity thresholds 17 / 30; `scale.linear` / `scale.rotational` 0 = Servo does not cap the TCP speed (was 0.25 m/s / 0.8 rad/s) |
+| `moveit_servo.*` | see the YAML | Servo, run as a library. On the FER keep `publish_joint_velocities: false` (else the JTC rejects every message) and `use_smoothing: false` (else the TCP covers only ~57 % of the commanded motion); `command_out_topic` = the effort JTC (the launch argument `command_out_topic` overrides it); singularity thresholds 17 / 30; `scale.linear` / `scale.rotational` 0 = Servo does not cap the TCP speed (was 0.25 m/s / 0.8 rad/s) |
 
 Fixed in the code, since they change only with the robot or the planner choice: group
 `fer_arm`, TCP `fer_hand_tcp`, hand links, arm joints, frame `base`, pipelines `ompl` and

@@ -45,7 +45,8 @@ def launch_setup(context, *args, **kwargs):
             'xyz_ee', 'rpy_ee', 'tcp_xyz', 'tcp_rpy', 'safety_distance', 'with_sc', 'xyz',
             'rpy', 'perception', 'mock_objects_file', 'world_model_params_file',
             'fixtures_file', 'grasp_planner_params_file', 'catalog_file',
-            'motion_server_params_file', 'gripper_params_file')},
+            'motion_server_params_file', 'motion_server_command_out_topic',
+            'gripper_params_file')},
     }
 
     manipulation_launch = include('fer_ros2_bringup', 'fer_manipulation.launch.py', arguments)
@@ -233,6 +234,12 @@ def generate_declared_arguments() -> List[DeclareLaunchArgument]:
             'motion_server_params_file',
             default_value='',
             description="Motion server parameters; '' selects fer_moveit_motion_server.yaml."
+        ),
+        DeclareLaunchArgument(
+            'motion_server_command_out_topic',
+            default_value='',
+            description="Joint trajectory topic of Follow (moveit_servo.command_out_topic); '' "
+                        'keeps the motion server parameters.'
         ),
         DeclareLaunchArgument(
             'gripper_params_file',

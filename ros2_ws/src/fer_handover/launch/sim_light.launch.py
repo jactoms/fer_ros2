@@ -95,7 +95,8 @@ def launch_setup(context, moveit_args):
         'params_file': get('world_model_params_file'), 'fixtures_file': get('fixtures_file')})
     motion_server = _include('fer_moveit', 'fer_moveit_motion_server.launch.py', {
         'hardware': 'mujoco', 'log_level': server_log_level,
-        'params_file': get('motion_server_params_file')})
+        'params_file': get('motion_server_params_file'),
+        'command_out_topic': get('motion_server_command_out_topic')})
 
     # As fer_manipulation.launch.py: activate the arm and gripper controllers once the hardware
     # launch has loaded them inactive, then start the motion server.
@@ -162,6 +163,10 @@ def generate_launch_description() -> LaunchDescription:
         DeclareLaunchArgument(
             'motion_server_params_file', default_value='',
             description="Motion server parameters; '' selects fer_moveit_motion_server.yaml."),
+        DeclareLaunchArgument(
+            'motion_server_command_out_topic', default_value='',
+            description="Joint trajectory topic of Follow (moveit_servo.command_out_topic); '' "
+                        'keeps the motion server parameters.'),
     ]
     return LaunchDescription(declared + [
         OpaqueFunction(function=launch_setup, args=[moveit_args])])

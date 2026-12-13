@@ -1,4 +1,9 @@
-"""MoveIt motion server of the FER platform; move_group comes from fer_move_group.launch.py."""
+"""
+MoveIt motion server of the FER platform; move_group comes from fer_move_group.launch.py.
+
+command_out_topic overrides moveit_servo.command_out_topic of params_file: the joint trajectory
+topic Follow streams to (the effort JTC's). '' keeps params_file.
+"""
 import os
 import sys
 from typing import List
@@ -23,6 +28,10 @@ def launch_setup(context, *args, **kwargs) -> List[Node]:
     params_file = LaunchConfiguration('params_file').perform(context) or PathJoinSubstitution(
         [FindPackageShare('fer_moveit'), 'config', 'fer_moveit_motion_server.yaml']
     ).perform(context)
+    overrides = {'hardware': hardware, 'use_sim_time': hardware == 'mujoco'}
+    command_out_topic = LaunchConfiguration('command_out_topic').perform(context)
+    if command_out_topic:
+        overrides['moveit_servo.command_out_topic'] = command_out_topic
 
     return [
         Node(
@@ -32,8 +41,7 @@ def launch_setup(context, *args, **kwargs) -> List[Node]:
             output='both',
             arguments=['--ros-args', '--log-level', log_level],
             # The robot model is for MoveIt Servo (/motion/follow).
-            parameters=[params_file, *moveit_parameters(),
-                        {'hardware': hardware, 'use_sim_time': hardware == 'mujoco'}],
+            parameters=[params_file, *moveit_parameters(), overrides],
         )
     ]
 
@@ -55,4 +63,9 @@ def generate_declared_arguments() -> List[DeclareLaunchArgument]:
         DeclareLaunchArgument(
             'params_file', default_value='',
             description="Parameters; '' selects config/fer_moveit_motion_server.yaml."),
+        DeclareLaunchArgument(
+            'command_out_topic', default_value='',
+            description='Joint trajectory topic Follow streams to '
+                        "(moveit_servo.command_out_topic); '' keeps params_file "
+                        '(/effort_trajectory_controller/joint_trajectory).'),
     ]
