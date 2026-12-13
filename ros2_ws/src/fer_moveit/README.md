@@ -187,10 +187,9 @@ MuJoCo.
 | Field | Default | Meaning |
 |---|---|---|
 | `target_frame` | – | TF frame to follow, read again every cycle (the hand, or `fer_handover`'s `hand_filtered` / `handover_target`) |
-| `offset` | identity | TCP position in `target_frame` (e.g. z 0.1 = 10 cm above the hand); its orientation is not used |
-| `orientation_mode` | `ORIENTATION_HOLD` (0) | `HOLD`: the TCP keeps its goal-start orientation and the target's turning is ignored, also for the offset (taken in the target's goal-start frame). `FULL` (1): the TCP turns as the target turns from its goal-start orientation, and the offset turns with it. `CONE` (2) → `UNSUPPORTED` (not yet); other values → `INVALID_GOAL` |
-| `cone_angle` | 0 | rad, for `CONE` only |
-| `speed_scaling` | 1.0 | (0, 1]; fraction of the shaping profile's joint velocity limits for this goal (acceleration and jerk unchanged), as for planned moves. Below 1 the whole arm is slower and the TCP can fall behind a moving hand. Ignored (warning) with profile `off` |
+| `offset` | zero | `Vector3`, m: TCP position in `target_frame` (e.g. z 0.1 = 10 cm above the hand) |
+| `orientation_mode` | `ORIENTATION_HOLD` (0) | `HOLD`: the TCP keeps its goal-start orientation and the target's turning is ignored, also for the offset (taken in the target's goal-start frame). `FULL` (1): the TCP turns as the target turns from its goal-start orientation, and the offset turns with it. Other values → `INVALID_GOAL` |
+| `speed_scaling` | 0 (refused) | (0, 1], required: the default 0 ends `INVALID_GOAL`, so a goal that leaves it out never runs at full speed. Fraction of the shaping profile's joint velocity limits for this goal (acceleration and jerk unchanged), as for planned moves. Below 1 the whole arm is slower and the TCP can fall behind a moving hand. Ignored (warning) with profile `off` |
 | `target_timeout` | 0.5 s | target not updated this long → `NOT_FOUND` |
 
 **Feedback:** `distance`, TCP to its goal position (m), every `follow_feedback_period`.
@@ -262,7 +261,7 @@ shaping limits; if it does not come to rest within `rest_timeout`: `EXECUTION_FA
 |---|---|
 | `CANCELLED` | the normal end: cancelled by the client, or replaced by a newer goal on any `/motion/*` action |
 | `INVALID_GOAL` | `speed_scaling` outside (0, 1], empty `target_frame`, `target_timeout` ≤ 0, unknown `orientation_mode` |
-| `UNSUPPORTED` | `orientation_mode` `CONE` (not yet); `hardware:=mock` (no effort controller, no streamer) |
+| `UNSUPPORTED` | `hardware:=mock` (no effort controller, no streamer) |
 | `NOT_FOUND` | target frame not in TF at the start, lost, or not updated for `target_timeout` |
 | `UNREACHABLE` | **halt watchdog:** Servo reports a halt (collision, singularity, joint bound) for `follow_halt_timeout`; **stall watchdog:** over `follow_stall_window`, the TCP moves along the commanded direction at less than `follow_stall_ratio` of the commanded speed for `follow_stall_timeout` (Servo can slow down towards a singularity without ever reporting a halt). Commands below `follow_stall_min_speed` are not judged |
 | `EXECUTION_FAILED` | Servo returned an invalid state; nobody listens on the controller topic (within 2 s); the arm did not come to rest |

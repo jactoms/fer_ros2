@@ -3,20 +3,20 @@
 # cancelled. The target is read from TF again in every control cycle.
 
 string target_frame                 # TF frame to follow, e.g. "hand"
-geometry_msgs/Pose offset           # TCP position in target_frame (see orientation_mode);
-                                    # identity: TCP at the frame origin
-# How the TCP orientation follows the target's (the offset's orientation is not used):
+geometry_msgs/Vector3 offset        # m; TCP position in target_frame (see orientation_mode);
+                                    # zero: TCP at the frame origin
+# How the TCP orientation follows the target's:
 uint8 ORIENTATION_HOLD=0            # TCP keeps its goal-start orientation; the target's turning
                                     # is ignored, also for the offset position (taken in the
                                     # target's goal-start frame)
 uint8 ORIENTATION_FULL=1            # TCP turns as the target turns from its goal-start
                                     # orientation; the offset turns with the target
-uint8 ORIENTATION_CONE=2            # FULL beyond cone_angle, HOLD within it; not supported yet
 uint8 orientation_mode 0            # one of ORIENTATION_*
-float64 cone_angle 0.0              # rad, ORIENTATION_CONE only
-float64 speed_scaling 1.0           # (0, 1]; fraction of the joints' velocity limits the arm
-                                    # may use (as for planned moves). Lower values slow the
-                                    # whole arm and can leave the TCP behind a moving hand.
+float64 speed_scaling 0.0           # (0, 1], required; fraction of the joints' velocity limits
+                                    # the arm may use (as for planned moves). The default 0 is
+                                    # refused (INVALID_GOAL), so a goal that leaves it out never
+                                    # runs at full speed. Lower values slow the whole arm and
+                                    # can leave the TCP behind a moving hand.
 float64 target_timeout 0.5          # s; target older than this: the arm stops, NOT_FOUND
 ---
 Outcome outcome                     # CANCELLED (the normal end), INVALID_GOAL, UNSUPPORTED,

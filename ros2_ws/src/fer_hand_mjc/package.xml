@@ -11,7 +11,7 @@
   <maintainer email="47330917+jactoms@users.noreply.github.com">Tom Jacob</maintainer>
   <license>Apache-2.0</license>
 
-  <!-- MuJoCo Python bindings: pip mujoco==3.4.0, installed by docker/Dockerfile (no rosdep key). -->
+  <!-- MuJoCo Python bindings (backend mujoco only): pip mujoco==3.4.0, installed by hand (no rosdep key). -->
   <depend>rclpy</depend>
   <depend>geometry_msgs</depend>
   <depend>visualization_msgs</depend>

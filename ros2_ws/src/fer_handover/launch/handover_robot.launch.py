@@ -133,7 +133,7 @@ def _commands(stage: str, setup: Dict) -> List[str]:
         goal = (f'{{target_frame: {TARGET_FRAME[stage]}, '
                 f'speed_scaling: {setup["speed_scaling"]}, '
                 f'orientation_mode: {1 if setup["orientation_mode"] == "full" else 0}, '
-                f'offset: {{position: {{z: {setup["offset_z"]}}}, orientation: {{w: 1.0}}}}}}')
+                f'offset: {{z: {setup["offset_z"]}}}}}')
         lines.append('follow (Ctrl+C cancels = the normal end): ros2 action send_goal '
                      f'/motion/follow fer_interfaces/action/Follow "{goal}" --feedback')
     if stage == 'C':

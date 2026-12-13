@@ -51,7 +51,7 @@ flat side up is a visual convention, not a palm facing up.
 for `random`, the peak speed for `sine` (it sets `sine_frequency` from `sine_amplitude`).
 
 The defaults are a handover height: with the gripper 10 cm above the hand (`/motion/follow` with
-`offset: {position: {z: 0.1}}`), the gripper stays inside the Follow workspace of `fer_moveit`
+`offset: {z: 0.1}`), the gripper stays inside the Follow workspace of `fer_moveit`
 (z ≤ 0.50 m in `base`); `test/test_motions.py` checks it. The `random` box of `hand_mjc.yaml` is
 larger than that workspace (x 0.25…0.60, y ±0.30 m): while the hand is outside it, the gripper
 holds.
@@ -150,9 +150,8 @@ ros2 launch fer_hand_mjc hand_mjc.launch.py backend:=kinematic scenario:=N1_reac
 
 ## Requirements
 
-With `backend: mujoco`: MuJoCo Python bindings (`pip mujoco==3.4.0`, the version of `mujoco_vendor`'s library).
-`docker/Dockerfile` installs them when `WITH_MUJOCO=1` (the x86_64 default). In a container
-from an older image, install them once:
+With `backend: mujoco`: MuJoCo Python bindings (`pip mujoco==3.4.0`). The image does not
+install them; `backend: kinematic` needs none. Install them once in the container:
 
 ```bash
 pip3 install --user --break-system-packages mujoco==3.4.0

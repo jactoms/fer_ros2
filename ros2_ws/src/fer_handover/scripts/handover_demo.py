@@ -92,8 +92,7 @@ class HandoverDemo(Node):
         self.release, self.scenario_end = None, None
         goal = Follow.Goal(target_frame='handover_target', speed_scaling=self.speed_scaling,
                            orientation_mode=self.mode)
-        goal.offset.position.z = self.offset_z
-        goal.offset.orientation.w = 1.0
+        goal.offset.z = self.offset_z
         t_follow = time.monotonic()
         while True:
             handle = self.send(self.follow, goal, 'Follow', timeout=30.0)

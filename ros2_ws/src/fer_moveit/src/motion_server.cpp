@@ -65,16 +65,6 @@ Eigen::Isometry3d to_eigen(const geometry_msgs::msg::Transform & t)
   return pose;
 }
 
-Eigen::Isometry3d to_eigen(const geometry_msgs::msg::Pose & p)
-{
-  geometry_msgs::msg::Transform t;
-  t.translation.x = p.position.x;
-  t.translation.y = p.position.y;
-  t.translation.z = p.position.z;
-  t.rotation = p.orientation;
-  return to_eigen(t);
-}
-
 }  // namespace
 
 template <typename ActionT>
@@ -251,16 +241,12 @@ void MotionServer::execute_follow(
     {
       throw MotionError(Outcome::INVALID_GOAL, "target_timeout must be > 0");
     }
-    if (goal->orientation_mode == Follow::Goal::ORIENTATION_CONE)
-    {
-      throw MotionError(Outcome::UNSUPPORTED, "orientation_mode CONE: not supported yet");
-    }
     if (
       goal->orientation_mode != Follow::Goal::ORIENTATION_HOLD &&
       goal->orientation_mode != Follow::Goal::ORIENTATION_FULL)
     {
       throw MotionError(
-        Outcome::INVALID_GOAL, "orientation_mode must be HOLD (0), FULL (1) or CONE (2), got " +
+        Outcome::INVALID_GOAL, "orientation_mode must be HOLD (0) or FULL (1), got " +
                                  std::to_string(goal->orientation_mode));
     }
     check_robot_mode();
@@ -320,7 +306,8 @@ void MotionServer::follow(
   {
     gains.stop_rotation_acceleration = streamer.stop_rotation_acceleration();
   }
-  const Eigen::Isometry3d offset = to_eigen(goal.offset);
+  Eigen::Isometry3d offset = Eigen::Isometry3d::Identity();
+  offset.translation() = Eigen::Vector3d(goal.offset.x, goal.offset.y, goal.offset.z);
 
   geometry_msgs::msg::TransformStamped target;
   try

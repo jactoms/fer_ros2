@@ -130,10 +130,12 @@ TEST_F(FollowContract, InvalidGoalsAreRejectedBeforeTheArmMoves)
   start_follow();
   auto bad_speed = follow_goal();
   bad_speed.speed_scaling = 1.5;
+  Follow::Goal no_speed;  // speed_scaling left at its default 0
+  no_speed.target_frame = "goal";
   auto no_frame = follow_goal("");
   auto no_timeout = follow_goal();
   no_timeout.target_timeout = 0.0;
-  for (const auto & goal : {bad_speed, no_frame, no_timeout})
+  for (const auto & goal : {bad_speed, no_speed, no_frame, no_timeout})
   {
     const auto result = run<Follow>(follow_client_, goal);
     EXPECT_EQ(result.code, rclcpp_action::ResultCode::ABORTED);
@@ -142,9 +144,9 @@ TEST_F(FollowContract, InvalidGoalsAreRejectedBeforeTheArmMoves)
   auto unknown_mode = follow_goal();
   unknown_mode.orientation_mode = 7;
   EXPECT_EQ(run<Follow>(follow_client_, unknown_mode).result->outcome.code, Outcome::INVALID_GOAL);
-  auto cone = follow_goal();
-  cone.orientation_mode = Follow::Goal::ORIENTATION_CONE;
-  EXPECT_EQ(run<Follow>(follow_client_, cone).result->outcome.code, Outcome::UNSUPPORTED);
+  auto mode_2 = follow_goal();  // 2 was the removed cone mode
+  mode_2.orientation_mode = 2;
+  EXPECT_EQ(run<Follow>(follow_client_, mode_2).result->outcome.code, Outcome::INVALID_GOAL);
   EXPECT_EQ(starts(), 0);
 }
 
@@ -239,7 +241,7 @@ TEST_F(FollowContract, OffsetIsInTheTargetFrameAndTheOrientationIsHeld)
   start_follow();
   auto goal = follow_goal();
   goal.speed_scaling = 1.0;
-  goal.offset.position.x = -0.1;  // 10 cm behind the target, in the target's frame
+  goal.offset.x = -0.1;  // 10 cm behind the target, in the target's frame
   auto handle = send_follow(goal);
   auto result = follow_client_->async_get_result(handle);
   ASSERT_TRUE(streaming(20));
@@ -267,7 +269,7 @@ TEST_F(FollowContract, HoldIgnoresATurningTarget)
   ASSERT_TRUE(wait_until([this] { return can_see("hand"); }));
   auto goal = follow_goal("hand");
   goal.speed_scaling = 1.0;
-  goal.offset.position.x = -0.1;  // about onto the TCP (the hand has turned a little already)
+  goal.offset.x = -0.1;  // about onto the TCP (the hand has turned a little already)
   auto handle = send_follow(goal);
   auto result = follow_client_->async_get_result(handle);
   ASSERT_TRUE(streaming(20));
