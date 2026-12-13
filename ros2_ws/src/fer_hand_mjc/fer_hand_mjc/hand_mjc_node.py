@@ -8,8 +8,6 @@ autostart); until then the hand rests at the scenario's rest point. Each start r
 
 Publishes, at publish_rate_hz:
   - /hand_mjc/position         geometry_msgs/PointStamped: hand position read back from MuJoCo
-  - /hand_mjc/clock            rosgraph_msgs/Clock: simulation time (0 at start); not /clock,
-                               so it does not clash with another simulation on the domain
   - /hand_mjc/marker           visualization_msgs/Marker (10 Hz): the hand with its MuJoCo
                                shape (one marker per geom), locked to its TF frame so RViz
                                draws it where TF is
@@ -25,8 +23,12 @@ Subscribes:
                                `motion` from then on
   - /hand_mjc/start            std_msgs/Empty (scenario mode): t = 0 of the scenario
 
-Physics runs in real time (wall clock, mjc_sim.py). With viewer:=true the MuJoCo passive viewer
-shows the scene; closing it leaves the simulation running.
+One clock: the hand runs on the node's ROS clock, as every other node. With use_sim_time:=true
+(the robot in MuJoCo) that is the robot simulation's /clock: the hand moves, and its messages are
+stamped, in simulation time, so a slower or faster simulation slows or speeds the hand with it.
+Without use_sim_time it is wall time. Until the first /clock message the hand waits at rest.
+With viewer:=true the MuJoCo passive viewer shows the scene; closing it leaves the simulation
+running.
 
 backend: mujoco (default) or kinematic (kinematic_sim.py: no MuJoCo, no viewer; the same scene
 file, clock, timestep and motion, the pose set directly; for a computer without MuJoCo, e.g. the
@@ -42,7 +44,6 @@ from fer_hand_mjc.scenario.loader import resolve
 from geometry_msgs.msg import PointStamped, TransformStamped, TwistStamped
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
-from rosgraph_msgs.msg import Clock
 from std_msgs.msg import Empty, String
 from tf2_ros import TransformBroadcaster
 from visualization_msgs.msg import Marker
@@ -116,13 +117,13 @@ class HandMjc:
                 'directly from the motion (same scene file, clock, timestep and motion)')
         else:
             raise ValueError(f"backend must be 'mujoco' or 'kinematic', not '{backend}'")
-        self._sim = Sim(model_path, self._set_mocap)
+        self._sim = Sim(model_path, self._set_mocap,
+                        now=lambda: node.get_clock().now().nanoseconds * 1e-9)
         self._body_id, self._mocap_id = self._sim.mocap_body(self._body_name)
         self._target = None
         self._set_mocap()
 
         self._position_pub = node.create_publisher(PointStamped, '/hand_mjc/position', 10)
-        self._clock_pub = node.create_publisher(Clock, '/hand_mjc/clock', 10)
         self._marker_pub = node.create_publisher(Marker, '/hand_mjc/marker', 10)
         self._tf = TransformBroadcaster(node)
         node.create_subscription(PointStamped, '/hand_mjc/target', self._on_target, 10)
@@ -196,12 +197,6 @@ class HandMjc:
         self._publish()
 
     def _publish(self) -> None:
-        time = self._sim.data.time
-        clock = Clock()
-        clock.clock.sec = int(time)
-        clock.clock.nanosec = int((time % 1.0) * 1e9)
-        self._clock_pub.publish(clock)
-
         stamp = self._node.get_clock().now().to_msg()
         self._ticks += 1
         x, y, z = self._sim.position(self._body_id)

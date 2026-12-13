@@ -23,12 +23,20 @@ frame (x towards the receiver, the forearm axis; z up). The rest orientation sta
 in its neutral (mid) rotation, so turns about x are pronation/supination from neutral; the block's
 flat side up is a visual convention, not a palm facing up.
 
+## Clock
+
+One clock with the robot: the hand moves along the node's ROS clock and stamps its messages with
+it. With `use_sim_time:=true` (launch argument; the handover launch files set it when the robot
+runs in MuJoCo) that is the robot simulation's `/clock`, so the hand slows down and speeds up
+with the simulation and every stamp is comparable with the robot's. Without it, wall time (the
+hand alone, or with the real robot). With `use_sim_time` the hand waits at rest until the first
+`/clock` message.
+
 ## Interfaces
 
 | Interface | Type | Content |
 |---|---|---|
 | `/hand_mjc/position` | `geometry_msgs/PointStamped` (pub, 100 Hz) | Hand centre, `frame_id: world` |
-| `/hand_mjc/clock` | `rosgraph_msgs/Clock` (pub, 100 Hz) | Simulation time, 0 at start. Not `/clock`, so it does not clash with the robot simulation |
 | `/hand_mjc/marker` | `visualization_msgs/Marker` (pub, 10 Hz) | The hand with its MuJoCo shapes and colour (one marker per geom: the block), locked to the `hand` TF frame so RViz draws it exactly where TF is; shown in the robot RViz (`fer_moveit/rviz/moveit_conf.rviz`) and the hand RViz |
 | TF `world → hand` | tf | The hand pose: position and orientation |
 | TF `base → world` | tf_static | From the launch file (`parent_frame`, identity): links the hand to the robot's TF tree, so `/motion/follow` and the robot RViz see `hand`. On the real robot the tracker's calibrated camera pose takes this place |
@@ -124,7 +132,7 @@ ros2 run fer_hand_mjc hand_scenario_plot P1_target_change --seed 3 --out p1.png
 | `scenario/loader.py` | Scenario file → resolved scenario (all values drawn, region-checked) → motion source | node, tools |
 | `scenario/replay.py` | Recorded trajectories (`fer_hand_replay v1`) as a motion source | loader |
 | `scenario/events.py`, `cli.py` | Events (JSON); `hand_scenario_lint`, `hand_scenario_plot` | node, users |
-| `mjc_sim.py` | `RealTimeSim`: loads the scene, steps it in real time (skips ahead after a stall), optional viewer on the scene's camera, mocap body and shape lookup, clean close | this node (`backend: mujoco`) |
+| `mjc_sim.py` | `RealTimeSim`: loads the scene, steps it along the node's clock (skips ahead after a stall), optional viewer on the scene's camera, mocap body and shape lookup, clean close | this node (`backend: mujoco`) |
 | `kinematic_sim.py` | `KinematicSim`: the same interface without MuJoCo: reads timestep, mocap bodies and their geoms from the MJCF, same clock and stall rule, the pose set directly, no viewer | this node (`backend: kinematic`) |
 | `paths.py` | `share_path`: paths in the installed share directory; no MuJoCo | this node |
 | `node_main.py` | `run_node`: rclpy main with clean Ctrl+C handling; no MuJoCo | this node |
@@ -137,7 +145,7 @@ launch argument) chooses who does that:
 | `backend` | What runs | Use |
 |---|---|---|
 | `mujoco` (default) | MuJoCo, with the viewer if `viewer: true` | the workstation |
-| `kinematic` | `kinematic_sim.py`: no MuJoCo, no viewer; the same scene file, clock (real time, steps of the scene's timestep, the same stall rule), motion and topics; the pose is set directly | a computer without MuJoCo, e.g. the Orin (its image is built with `WITH_MUJOCO=0`) |
+| `kinematic` | `kinematic_sim.py`: no MuJoCo, no viewer; the same scene file, clock (the node's clock, steps of the scene's timestep, the same stall rule), motion and topics; the pose is set directly | a computer without MuJoCo, e.g. the Orin (its image is built with `WITH_MUJOCO=0`) |
 
 MuJoCo is imported only with `backend: mujoco`. `kinematic` logs a `NON-DEFAULT` warning at start.
 Both give the same hand: `test/test_kinematic_sim.py` runs a turning hand for 3 s through both and
@@ -180,7 +188,7 @@ ros2 topic pub --once /hand_mjc/target geometry_msgs/msg/PointStamped \
 
 Launch arguments: `motion`, `scenario` (sets `motion: scenario`), `seed`, `autostart`,
 `backend` (`mujoco` | `kinematic`), `hand_speed`, `viewer`, `parent_frame` (default `base`; `''` for none), `rviz` (default `false`),
-`params_file`, `rviz_config`, `log_level`.
+`use_sim_time` (default `false`; see "Clock"), `params_file`, `rviz_config`, `log_level`.
 Viewer: opens on the workspace (`<statistic>` in `hand_mjc_world.xml`) without its side panels
 (Tab / Shift+Tab show them); left drag rotates, right drag pans, scroll zooms; closing it leaves
 the simulation running. The hand RViz (`rviz/hand_mjc.rviz`, fixed frame `world`) shows the grid, the origin

@@ -1,4 +1,8 @@
-"""Hand estimator (Kalman filter), optional fault injector and handover target."""
+"""
+Hand estimator (Kalman filter), optional fault injector and handover target.
+
+use_sim_time:=true when the hand and the robot run in MuJoCo: every node on the one /clock.
+"""
 from typing import List
 
 from launch import LaunchDescription
@@ -18,6 +22,10 @@ def launch_setup(context, *args, **kwargs) -> List[Node]:
     settled = LaunchConfiguration('settled').perform(context).lower() == 'true'
     release_source = LaunchConfiguration('release_source').perform(context)
     retreat_reference = LaunchConfiguration('retreat_reference').perform(context)
+    use_sim_time = LaunchConfiguration('use_sim_time').perform(context).lower()
+    if use_sim_time not in ('true', 'false'):
+        raise ValueError("use_sim_time must be 'true' or 'false'")
+    sim_time = {'use_sim_time': use_sim_time == 'true'}
 
     estimator = {'input_frame': 'hand_noisy' if faults else 'hand'}
     if horizon:
@@ -25,26 +33,26 @@ def launch_setup(context, *args, **kwargs) -> List[Node]:
     nodes = [
         Node(package='fer_handover', executable='hand_estimator', name='hand_estimator',
              output='both', arguments=['--ros-args', '--log-level', log_level],
-             parameters=[params_file, estimator]),
+             parameters=[params_file, estimator, sim_time]),
     ]
     if faults:
         overrides = {'seed': int(seed)} if seed else {}
         nodes.append(
             Node(package='fer_handover', executable='hand_faults', name='hand_faults',
                  output='both', arguments=['--ros-args', '--log-level', log_level],
-                 parameters=[params_file, overrides]))
+                 parameters=[params_file, overrides, sim_time]))
     if target:
         overrides = {'retreat_reference': retreat_reference} if retreat_reference else {}
         nodes.append(
             Node(package='fer_handover', executable='handover_target', name='handover_target',
                  output='both', arguments=['--ros-args', '--log-level', log_level],
-                 parameters=[params_file, overrides]))
+                 parameters=[params_file, overrides, sim_time]))
     if settled:
         overrides = {'release_source': release_source} if release_source else {}
         nodes.append(
             Node(package='fer_handover', executable='handover_settled', name='handover_settled',
                  output='both', arguments=['--ros-args', '--log-level', log_level],
-                 parameters=[params_file, overrides]))
+                 parameters=[params_file, overrides, sim_time]))
     return nodes
 
 
@@ -56,6 +64,10 @@ def generate_launch_description() -> LaunchDescription:
                 [FindPackageShare('fer_handover'), 'config', 'hand_estimator.yaml']),
             description='Parameters of hand_estimator, hand_faults and handover_target.'),
         DeclareLaunchArgument('log_level', default_value='info', description='ROS log level.'),
+        DeclareLaunchArgument(
+            'use_sim_time', default_value='false',
+            description='true: every node on /clock (hand and robot in MuJoCo); false: wall '
+                        'time.'),
         DeclareLaunchArgument(
             'faults', default_value='false',
             description='true: start hand_faults (hand -> hand_noisy) and filter hand_noisy.'),

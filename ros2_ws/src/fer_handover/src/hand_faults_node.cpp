@@ -62,7 +62,7 @@ public:
       throw std::invalid_argument("hand_faults: rate must be > 0");
     }
     fault_pub_ = create_publisher<std_msgs::msg::Float64MultiArray>("~/fault", 50);
-    timer_ = create_wall_timer(std::chrono::duration<double>(1.0 / rate), [this] { step(); });
+    timer_ = create_timer(std::chrono::duration<double>(1.0 / rate), [this] { step(); });
     RCLCPP_INFO(
       get_logger(),
       "hand_faults: %s -> %s; noise %.4g m / %.4g rad, dropouts %.3g/s x %.2f s, outliers "

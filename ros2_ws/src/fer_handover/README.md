@@ -24,6 +24,14 @@ TF hand ──(hand_faults, tests only)──► TF hand_noisy ──► hand_es
 | `handover_settled` | `hand_estimator`'s `~/pose`, TF `base` → `fer_hand_tcp` | `~/state` [t, settled, distance, motion, streak]; `/handover/release` (`std_msgs/Header`, frame_id `auto`) once per success with `release_source: auto`; service `~/reset` |
 | `hand_faults` (tests) | TF `base` → `hand` | TF `hand_noisy`: white noise, dropouts (no samples), single outliers, no latency; `~/fault` [t, published, outlier] as ground truth |
 
+**One clock.** Every node takes its times from the hand samples' stamps (novelty, hold timers,
+release) and runs with `use_sim_time` = (robot `hardware` == `mujoco`): the launch files set it as
+the bringup does for the robot, and the scenario hand stamps in the same time. So in the
+simulation hand, robot, Follow's `target_timeout` and the bags share MuJoCo's `/clock`; on the
+real robot all run on wall time. The TF-polling timers of `hand_estimator` and `hand_faults` run
+on the node clock too. `hand_estimator.launch.py` takes `use_sim_time:=true|false` (default
+`false`).
+
 The estimator publishes only when a new measurement arrives, so a consumer's own staleness check
 (Follow's `target_timeout`) sees a dropout exactly as on the raw frame. A rejected measurement
 (outlier) publishes the filter's prediction for that stamp instead.

@@ -27,6 +27,9 @@ std_msgs/msg/Header "{frame_id: manual}"). follow_ahead_band: fer_moveit
 follow_feedforward_ahead_band in m (0 = off). workspace and follow_ahead_band are applied to a
 temporary copy of fer_moveit's motion server parameters; an explicit motion_server_params_file is
 used as it is.
+
+One clock: every node here (hand, estimator, target, success detector, driver) runs with
+use_sim_time = (hardware == mujoco), as fer_manipulation.launch.py sets it for the robot.
 """
 import os
 import tempfile
@@ -41,7 +44,7 @@ from launch_ros.actions import Node
 import yaml
 
 ROBOT_DEFAULTS = {'hardware': 'mujoco', 'use_rviz': 'true'}
-HAND_FIXED = {'scenario', 'autostart'}
+HAND_FIXED = {'scenario', 'autostart', 'use_sim_time'}
 
 
 def _share(pkg: str, *path: str) -> str:
@@ -80,6 +83,9 @@ def launch_setup(context, robot_args, hand_args):
     value = {a.name: context.launch_configurations[a.name] for a in robot_args + hand_args}
     get = context.launch_configurations.get
     variant, workspace = get('variant'), get('workspace')
+    # As fer_manipulation.launch.py for the robot; sim_light always runs MuJoCo.
+    sim_time = value['hardware'] == 'mujoco' or get('bringup') == 'light'
+    clock = {'use_sim_time': sim_time}
     nodes = []
 
     robot = {name: value[name] for name in (a.name for a in robot_args)}
@@ -93,7 +99,8 @@ def launch_setup(context, robot_args, hand_args):
     nodes.append(LogInfo(msg=f"handover demo: scenario {get('scenario')}, anticipation "
                              f"{variant}, retreat_reference {get('retreat_reference')}, "
                              f'workspace {workspace}, {motion}, release '
-                             f"{get('release_source')}, bringup {get('bringup')}"))
+                             f"{get('release_source')}, bringup {get('bringup')}, clock "
+                             f"{'simulation (/clock)' if sim_time else 'wall'}"))
     robot = {k: v for k, v in robot.items() if v != ''}
     if get('bringup') == 'light':
         light = _share('fer_handover', 'launch', 'sim_light.launch.py')
@@ -109,7 +116,8 @@ def launch_setup(context, robot_args, hand_args):
             launch_arguments=robot.items()))
 
     hand = {name: value[name] for name in (a.name for a in hand_args)}
-    hand.update(scenario=get('scenario'), seed=get('seed'), autostart='false')
+    hand.update(scenario=get('scenario'), seed=get('seed'), autostart='false',
+                use_sim_time=str(sim_time).lower())
     nodes.append(IncludeLaunchDescription(
         PythonLaunchDescriptionSource(_share('fer_hand_mjc', 'launch', 'hand_mjc.launch.py')),
         launch_arguments={k: v for k, v in hand.items() if v != ''}.items()))
@@ -124,24 +132,26 @@ def launch_setup(context, robot_args, hand_args):
     log = ['--ros-args', '--log-level', get('log_level') or 'info']
     if faults:
         nodes.append(Node(package='fer_handover', executable='hand_faults', name='hand_faults',
-                          output='both', arguments=log, parameters=params))
+                          output='both', arguments=log, parameters=params + [clock]))
     nodes += [
         Node(package='fer_handover', executable='hand_estimator', name='hand_estimator',
              output='both', arguments=log,
-             parameters=params + [{'input_frame': 'hand_noisy' if faults else 'hand'}]),
+             parameters=params + [{'input_frame': 'hand_noisy' if faults else 'hand'}, clock]),
         Node(package='fer_handover', executable='handover_target', name='handover_target',
              output='both', arguments=log,
              parameters=params + [{'offset': offset,
-                                   'retreat_reference': get('retreat_reference')}]),
+                                   'retreat_reference': get('retreat_reference')}, clock]),
         Node(package='fer_handover', executable='handover_settled', name='handover_settled',
              output='both', arguments=log,
-             parameters=params + [{'offset': offset, 'release_source': get('release_source')}]),
+             parameters=params + [{'offset': offset, 'release_source': get('release_source')},
+                                  clock]),
         Node(package='fer_handover', executable='handover_demo.py', name='handover_demo',
              output='both',
              parameters=[{'offset_z': offset[2], 'orientation_mode': get('orientation_mode'),
                           'speed_scaling': float(get('speed_scaling')),
                           'repeat': int(get('repeat')),
-                          'end_on_release': get('end_on_release').lower() == 'true'}]),
+                          'end_on_release': get('end_on_release').lower() == 'true'},
+                         clock]),
     ]
     return nodes
 

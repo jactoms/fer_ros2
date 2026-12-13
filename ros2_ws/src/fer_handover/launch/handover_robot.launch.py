@@ -39,6 +39,9 @@ The setup of every run is also written to the launch log folder (handover_robot_
 hardware:=mock (with arm_control_type:=position hand_control_type:=position) checks the launch
 without the robot; Follow answers UNSUPPORTED there. hardware:=mujoco rehearses a stage in the
 simulation.
+
+One clock: the stage's nodes run with use_sim_time = (hardware == mujoco), as
+fer_manipulation.launch.py sets it for the robot (on the real robot: wall time).
 """
 import os
 import tempfile
@@ -55,7 +58,7 @@ import yaml
 STAGES = ('A', 'B', 'C', 'D', 'E', 'F')
 ROBOT_DEFAULTS = {'hardware': 'real'}
 HAND_DEFAULTS = {'backend': 'kinematic', 'viewer': 'false'}
-HAND_OWN = {'scenario', 'seed', 'autostart'}
+HAND_OWN = {'scenario', 'seed', 'autostart', 'use_sim_time'}
 HOME = [0.0, -0.785, 0.0, -2.356, 0.0, 1.571, 0.785]
 MOTION = {
     'follow_shaping_profile': 'conservative',
@@ -153,6 +156,7 @@ def launch_setup(context, robot_args, hand_args):
     warn = logger.warning
     stage = get('stage')
     hardware = get('hardware')
+    clock = {'use_sim_time': hardware == 'mujoco'}  # as fer_manipulation.launch.py
     with_robot = get('robot').lower() == 'true'
     speed = float(get('speed_scaling'))
     home_speed = float(get('home_speed_scaling'))
@@ -169,7 +173,8 @@ def launch_setup(context, robot_args, hand_args):
 
     setup = {'stage': stage, 'hardware': hardware, 'robot': with_robot,
              'speed_scaling': speed, 'home_speed_scaling': home_speed, 'orientation_mode': mode,
-             'offset_z': float(get('offset_z')), 'motion_server': {}, 'handover': {}}
+             'offset_z': float(get('offset_z')), 'use_sim_time': clock['use_sim_time'],
+             'motion_server': {}, 'handover': {}}
     nodes = []
 
     if with_robot:
@@ -196,11 +201,13 @@ def launch_setup(context, robot_args, hand_args):
             package='tf2_ros', executable='static_transform_publisher', name='static_goal',
             output='log',
             arguments=['--x', str(xyz[0]), '--y', str(xyz[1]), '--z', str(xyz[2]),
-                       '--frame-id', 'base', '--child-frame-id', 'static_goal']))
+                       '--frame-id', 'base', '--child-frame-id', 'static_goal'],
+            parameters=[clock]))
 
     if stage == 'C':
         hand = {a.name: get(a.name) for a in hand_args}
-        hand.update(scenario=get('scenario'), seed=get('seed'), autostart='false')
+        hand.update(scenario=get('scenario'), seed=get('seed'), autostart='false',
+                    use_sim_time=str(clock['use_sim_time']).lower())
         setup['hand'] = {'scenario': get('scenario'), 'seed': int(get('seed')),
                          'backend': hand.get('backend')}
         nodes.append(IncludeLaunchDescription(
@@ -228,16 +235,17 @@ def launch_setup(context, robot_args, hand_args):
         nodes += [
             Node(package='fer_handover', executable='hand_estimator', name='hand_estimator',
                  output='both', arguments=log,
-                 parameters=[params_file, {'input_frame': 'hand'}]),
+                 parameters=[params_file, {'input_frame': 'hand'}, clock]),
             Node(package='fer_handover', executable='handover_target', name='handover_target',
                  output='both', arguments=log,
                  parameters=[params_file, {'offset': offset,
                                            'retreat_reference': get('retreat_reference'),
-                                           'person_direction': direction}]),
+                                           'person_direction': direction}, clock]),
             Node(package='fer_handover', executable='handover_settled', name='handover_settled',
                  output='both', arguments=log,
                  parameters=[params_file, {'offset': offset,
-                                           'release_source': get('release_source')}]),
+                                           'release_source': get('release_source')},
+                             clock]),
         ]
 
     path = os.path.join(launch.logging.launch_config.log_dir, 'handover_robot_setup.yaml')

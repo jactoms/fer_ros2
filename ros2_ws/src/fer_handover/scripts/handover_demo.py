@@ -7,6 +7,10 @@ scenario hand (/hand_mjc/start) and, when the release signal arrives (/handover/
 handover_settled or published by hand), ends the Follow goal: the end of the handover. With
 repeat > 1 it does it again (the hand restarts its scenario). The success detector re-arms by
 itself once gripper and hand are apart, so the driver does not reset it.
+
+Times of the handover (release after the scenario start, the tail after the scenario's end) are
+on the node clock, the one clock of the launch (simulation time with use_sim_time). The waits
+for servers at start-up are on the wall clock: they bound how long a person waits.
 """
 import time
 
@@ -39,13 +43,17 @@ class HandoverDemo(Node):
         self.follow = ActionClient(self, Follow, '/motion/follow')
         self.home = ActionClient(self, MoveToJoints, '/motion/move_to_joints')
 
+    def now(self):
+        """Node clock in s (simulation time with use_sim_time)."""
+        return self.get_clock().now().nanoseconds * 1e-9
+
     def on_release(self, msg):
         if self.release is None:
-            self.release = (time.monotonic(), msg.frame_id)
+            self.release = (self.now(), msg.frame_id)
 
     def on_event(self, msg):
         if '"end"' in msg.data:
-            self.scenario_end = time.monotonic()
+            self.scenario_end = self.now()
 
     def wait(self, future, timeout):
         rclpy.spin_until_future_complete(self, future, timeout_sec=timeout)
@@ -117,7 +125,7 @@ class HandoverDemo(Node):
             while time.monotonic() - t1 < 1.0:
                 rclpy.spin_once(self, timeout_sec=0.1)
         self.start_pub.publish(Empty())
-        t_start = time.monotonic()
+        t_start = self.now()
         self.get_logger().info(f'handover {k}: following the hand (scenario started)')
         cancelled = False
         while rclpy.ok() and not result.done():
@@ -128,18 +136,20 @@ class HandoverDemo(Node):
                     f'{self.release[0] - t_start:.2f} s after the scenario start: ending Follow')
                 handle.cancel_goal_async()
                 cancelled = True
-            if self.scenario_end is not None and time.monotonic() - self.scenario_end > self.tail:
+            if self.scenario_end is not None and self.now() - self.scenario_end > self.tail:
                 handle.cancel_goal_async()
                 break
         self.wait(result, 10)
         outcome = result.result().result.outcome if result.done() else None
         self.get_logger().info(
             f'handover {k}: Follow ended ({outcome.message if outcome else "cancel pending"})')
-        while self.scenario_end is None or time.monotonic() - self.scenario_end < self.tail:
+        while self.scenario_end is None or self.now() - self.scenario_end < self.tail:
             rclpy.spin_once(self, timeout_sec=0.05)
 
     def run(self):
-        self.get_logger().info('waiting for the motion server and the hand')
+        sim = self.get_parameter('use_sim_time').value
+        clock = 'simulation, /clock' if sim else 'wall'
+        self.get_logger().info(f'waiting for the motion server and the hand (clock: {clock})')
         self.follow.wait_for_server()
         self.home.wait_for_server()
         for k in range(1, self.repeat + 1):

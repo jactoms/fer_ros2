@@ -1,8 +1,9 @@
 """
 MuJoCo plumbing of the fer_hand_mjc node, kept apart from what it simulates.
 
-- RealTimeSim: loads a scene and steps it in real time (wall clock) with an optional passive
-  viewer; looks up mocap bodies and their shapes.
+- RealTimeSim: loads a scene and steps it along a clock (the node's ROS clock: simulation time
+  with use_sim_time, else wall time) with an optional passive viewer; looks up mocap bodies and
+  their shapes.
 """
 from __future__ import annotations
 
@@ -16,18 +17,21 @@ import mujoco.viewer
 
 class RealTimeSim:
     """
-    A MuJoCo scene stepped in real time.
+    A MuJoCo scene stepped along a clock.
 
     before_step() is called before every physics step, to place the mocap bodies. step() runs
-    the physics up to the wall time elapsed since start() and refreshes the viewer.
+    the physics up to the time elapsed on `now` (seconds; default the wall clock) since start()
+    and refreshes the viewer.
     """
 
-    def __init__(self, model_path: str, before_step: Callable[[], None]) -> None:
+    def __init__(self, model_path: str, before_step: Callable[[], None],
+                 now: Callable[[], float] = time.monotonic) -> None:
         self.model = mujoco.MjModel.from_xml_path(model_path)
         self.data = mujoco.MjData(self.model)
         self._before_step = before_step
         self._viewer = None
-        self._t0 = time.monotonic()
+        self._now = now
+        self._t0 = now()
 
     def mocap_body(self, name: str) -> Tuple[int, int]:
         """Body id and mocap id of a mocap body."""
@@ -93,7 +97,7 @@ class RealTimeSim:
         return x, y, z, w
 
     def start(self, viewer: bool, logger) -> None:
-        """Open the viewer (if asked and possible) and start the real-time clock."""
+        """Open the viewer (if asked and possible) and start the clock."""
         mujoco.mj_forward(self.model, self.data)
         if viewer:
             try:
@@ -105,11 +109,11 @@ class RealTimeSim:
         if self._viewer is not None:
             with self._viewer.lock():  # the scene's view (<statistic>, <global>), not the origin
                 mujoco.mjv_defaultFreeCamera(self.model, self._viewer.cam)
-        self._t0 = time.monotonic()
+        self._t0 = self._now()
 
     def step(self) -> None:
-        """Advance the physics to the wall time and refresh the viewer."""
-        wall = time.monotonic() - self._t0
+        """Advance the physics to the clock's time and refresh the viewer."""
+        wall = self._now() - self._t0
         if self._viewer is not None and self._viewer.is_running():
             with self._viewer.lock():
                 self._step_to(wall)

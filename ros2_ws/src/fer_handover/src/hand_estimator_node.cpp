@@ -97,7 +97,7 @@ public:
       create_publisher<geometry_msgs::msg::PoseWithCovarianceStamped>("~/predicted", 10);
     innovation_pub_ = create_publisher<std_msgs::msg::Float64MultiArray>("~/innovation", 50);
     motion_pub_ = create_publisher<std_msgs::msg::Float64MultiArray>("~/motion", 50);
-    timer_ = create_wall_timer(std::chrono::duration<double>(1.0 / rate), [this] { step(); });
+    timer_ = create_timer(std::chrono::duration<double>(1.0 / rate), [this] { step(); });
     RCLCPP_INFO(
       get_logger(),
       "hand_estimator: %s -> %s, %s (horizon %.3f s) in %s; position %s q %.3g r %.4g m, "

@@ -7,6 +7,9 @@ backend:=kinematic runs the hand without MuJoCo (no viewer; e.g. on the Orin).
 parent_frame (default base) links the hand's world frame to the robot with a static identity
 transform parent_frame -> world, so the robot side (/motion/follow, the robot RViz) sees the
 hand. world must be the frame_id in params_file.
+
+use_sim_time:=true puts the hand on the simulation's /clock (the robot in MuJoCo): one clock for
+the hand and the robot. The handover launch files set it from the robot's hardware.
 """
 import math
 from typing import List
@@ -33,8 +36,12 @@ def launch_setup(context, *args, **kwargs) -> List[Node]:
     seed = LaunchConfiguration('seed').perform(context)
     autostart = LaunchConfiguration('autostart').perform(context).lower()
     backend = LaunchConfiguration('backend').perform(context)
+    use_sim_time = LaunchConfiguration('use_sim_time').perform(context).lower()
+    if use_sim_time not in ('true', 'false'):
+        raise ValueError("use_sim_time must be 'true' or 'false'")
+    sim_time = {'use_sim_time': use_sim_time == 'true'}
 
-    overrides = {'viewer': viewer}
+    overrides = {'viewer': viewer, **sim_time}
     if motion:
         overrides['motion'] = motion
     if scenario:  # a scenario name or file implies motion 'scenario'
@@ -79,6 +86,7 @@ def launch_setup(context, *args, **kwargs) -> List[Node]:
                 executable='static_transform_publisher',
                 name='hand_mjc_world_link',
                 output='log',
+                parameters=[sim_time],
                 arguments=['--frame-id', parent_frame, '--child-frame-id', 'world',
                            '--ros-args', '--log-level', log_level],
             ))
@@ -89,6 +97,7 @@ def launch_setup(context, *args, **kwargs) -> List[Node]:
                 executable='rviz2',
                 name='rviz2',
                 output='log',
+                parameters=[sim_time],
                 arguments=['-d', rviz_config, '--ros-args', '--log-level', log_level],
             ))
     return nodes
@@ -124,6 +133,9 @@ def generate_declared_arguments() -> List[DeclareLaunchArgument]:
             'backend', default_value='',
             description='mujoco: MuJoCo simulation with viewer; kinematic: no MuJoCo, no viewer '
                         "(the pose set directly, e.g. on the Orin); '' keeps params_file."),
+        DeclareLaunchArgument(
+            'use_sim_time', default_value='false',
+            description='true: the hand runs on /clock (the robot simulation); false: wall time.'),
         DeclareLaunchArgument(
             'hand_speed', default_value='',
             description="Hand speed in m/s; '' keeps params_file. random: random_speed; "

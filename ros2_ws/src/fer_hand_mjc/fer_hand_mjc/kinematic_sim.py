@@ -5,8 +5,8 @@ For a computer without MuJoCo, e.g. the Orin, whose image has none. The hand is 
 MuJoCo only places it where the motion says, so its pose needs no physics. KinematicSim keeps what
 the node uses from RealTimeSim and nothing else:
 
-- the same clock: real time (wall clock), steps of the scene's timestep, the same stall rule (more
-  than 0.1 s behind: skip ahead instead of catching up);
+- the same clock: `now` (the node's ROS clock; default the wall clock), steps of the scene's
+  timestep, the same stall rule (more than 0.1 s behind: skip ahead instead of catching up);
 - the same order: before_step() places the mocap bodies, then the step; the body pose read
   afterwards is the mocap pose of the last step (as MuJoCo's body pose after mj_step);
 - the same scene file: timestep, mocap bodies and their geoms (box and sphere) are read from the
@@ -56,9 +56,10 @@ def _load(path: str, roots: List[ET.Element]) -> None:
 
 
 class KinematicSim:
-    """The hand scene stepped in real time without physics; same interface as RealTimeSim."""
+    """The hand scene stepped along a clock without physics; same interface as RealTimeSim."""
 
-    def __init__(self, model_path: str, before_step: Callable[[], None]) -> None:
+    def __init__(self, model_path: str, before_step: Callable[[], None],
+                 now: Callable[[], float] = time.monotonic) -> None:
         roots: List[ET.Element] = []
         _load(model_path, roots)
         timestep = DEFAULT_TIMESTEP
@@ -87,7 +88,8 @@ class KinematicSim:
         self.data = SimpleNamespace(time=0.0, mocap_pos=pos.copy(), mocap_quat=quat.copy())
         self._xpos, self._xquat = pos.copy(), quat.copy()
         self._before_step = before_step
-        self._t0 = time.monotonic()
+        self._now = now
+        self._t0 = now()
 
     @staticmethod
     def _refuse_orientation(element: ET.Element) -> None:
@@ -140,15 +142,15 @@ class KinematicSim:
         return x, y, z, w
 
     def start(self, viewer: bool, logger) -> None:
-        """Place the bodies at their mocap pose and start the real-time clock (no viewer)."""
+        """Place the bodies at their mocap pose and start the clock (no viewer)."""
         self._update_pose()
         if viewer:
             logger.info('kinematic backend: no MuJoCo viewer (the hand shows in RViz)')
-        self._t0 = time.monotonic()
+        self._t0 = self._now()
 
     def step(self) -> None:
-        """Advance to the wall time."""
-        self._step_to(time.monotonic() - self._t0)
+        """Advance to the clock's time."""
+        self._step_to(self._now() - self._t0)
 
     def close(self) -> None:
         """Release nothing: there is no viewer."""
