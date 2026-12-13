@@ -12,9 +12,9 @@ Stages:
   A  robot only. Home with MoveToJoints.
   B  + a static goal at static_goal_xyz in base, published on /static_goal (nav_msgs/Odometry,
      stamp 0 = static; also TF static_goal for RViz). Follow it.
-  C  + the scenario hand without MuJoCo (fer_hand_mjc, backend kinematic, waits for
-     /hand_mjc/start), the hand estimator, the handover target and the success detector.
-     Follow /handover_target/odometry. Nobody within reach.
+  C  the simulated hand instead of the tracker, nobody within reach: in the experiments
+     repository (fer_handover_demo stage_c.launch.py: this launch at stage F with the
+     simulated hand on tracker_topic).
   D  robot only, standing still. The tracker bridge publishes the hand on tracker_topic
      (geometry_msgs/PoseWithCovarianceStamped, in base or a frame TF knows). Record;
      fer_handover does not run, so the bag holds only the raw hand.
@@ -58,10 +58,8 @@ import launch.logging
 from launch_ros.actions import Node
 import yaml
 
-STAGES = ('A', 'B', 'C', 'D', 'E', 'F')
+STAGES = ('A', 'B', 'D', 'E', 'F')
 ROBOT_DEFAULTS = {'hardware': 'real'}
-HAND_DEFAULTS = {'backend': 'kinematic', 'viewer': 'false'}
-HAND_OWN = {'scenario', 'seed', 'autostart', 'use_sim_time'}
 HOME = [0.0, -0.785, 0.0, -2.356, 0.0, 1.571, 0.785]
 MOTION = {
     'follow_shaping_profile': 'conservative',
@@ -70,12 +68,12 @@ MOTION = {
 }
 MOTION_REPORTED = ('follow_max_speed', 'follow_workspace_min', 'follow_workspace_max',
                    'follow_workspace_reach_radius')
-TARGET_TOPIC = {'B': '/static_goal', 'C': '/handover_target/odometry',
-                'E': '/hand_estimator/odometry', 'F': '/handover_target/odometry'}
+TARGET_TOPIC = {'B': '/static_goal', 'E': '/hand_estimator/odometry',
+                'F': '/handover_target/odometry'}
 RECORD_TOPICS = ['/tf', '/tf_static', '/joint_states', '/motion/follow/_action/feedback',
                  '/motion/follow/_action/status', '/hand_estimator/odometry',
                  '/handover_target/odometry', '/handover_target/state', '/handover_settled/state',
-                 '/handover/release', '/hand_mjc/event']
+                 '/handover/release']
 
 
 def _share(pkg: str, *path: str) -> str:
@@ -85,12 +83,6 @@ def _share(pkg: str, *path: str) -> str:
 def _included_arguments(path: str):
     source = PythonLaunchDescriptionSource(path)
     return source.try_get_launch_description_without_context().get_launch_arguments()
-
-
-def _scenarios() -> List[str]:
-    folder = _share('fer_hand_mjc', 'scenarios')
-    return sorted(f[:-5] for f in os.listdir(folder)
-                  if f.endswith('.yaml') and f != 'regions.yaml')
 
 
 def _numbers(name: str, value: str, sizes) -> List[float]:
@@ -142,10 +134,7 @@ def _commands(stage: str, setup: Dict) -> List[str]:
                 f'offset: {{z: {setup["offset_z"]}}}}}')
         lines.append('follow (Ctrl+C cancels = the normal end): ros2 action send_goal '
                      f'/motion/follow fer_interfaces/action/Follow "{goal}" --feedback')
-    if stage == 'C':
-        lines.append('start the hand (after Follow runs; again for the next run): '
-                     'ros2 topic pub --once /hand_mjc/start std_msgs/msg/Empty')
-    if stage in ('C', 'E', 'F'):
+    if stage in ('E', 'F'):
         lines.append('release by hand (release_source manual): ros2 topic pub --once '
                      '/handover/release std_msgs/msg/Header "{frame_id: manual}"')
     topics = ' '.join(RECORD_TOPICS
@@ -154,7 +143,7 @@ def _commands(stage: str, setup: Dict) -> List[str]:
     return lines
 
 
-def launch_setup(context, robot_args, hand_args):
+def launch_setup(context, robot_args):
     get = context.launch_configurations.get
     logger = launch.logging.get_logger('handover_robot')
     warn = logger.warning
@@ -217,17 +206,7 @@ def launch_setup(context, robot_args, hand_args):
                  odometry],
             name='static_goal_topic', output='log'))
 
-    if stage == 'C':
-        hand = {a.name: get(a.name) for a in hand_args}
-        hand.update(scenario=get('scenario'), seed=get('seed'), autostart='false',
-                    use_sim_time=str(clock['use_sim_time']).lower())
-        setup['hand'] = {'scenario': get('scenario'), 'seed': int(get('seed')),
-                         'backend': hand.get('backend')}
-        nodes.append(IncludeLaunchDescription(
-            PythonLaunchDescriptionSource(_share('fer_hand_mjc', 'launch', 'hand_mjc.launch.py')),
-            launch_arguments={k: v for k, v in hand.items() if v != ''}.items()))
-
-    if stage in ('C', 'E', 'F'):
+    if stage in ('E', 'F'):
         params_file = get('handover_params_file')
         target = _node_params(params_file, 'handover_target')
         settled = _node_params(params_file, 'handover_settled')
@@ -248,8 +227,7 @@ def launch_setup(context, robot_args, hand_args):
         nodes += [
             Node(package='fer_handover', executable='hand_estimator', name='hand_estimator',
                  output='both', arguments=log,
-                 parameters=[params_file, {'input_topic': '/hand_mjc/pose' if stage == 'C'
-                                           else get('tracker_topic')}, clock]),
+                 parameters=[params_file, {'input_topic': get('tracker_topic')}, clock]),
             Node(package='fer_handover', executable='handover_target', name='handover_target',
                  output='both', arguments=log,
                  parameters=[params_file, {'offset': offset,
@@ -274,24 +252,16 @@ def launch_setup(context, robot_args, hand_args):
 def generate_launch_description() -> LaunchDescription:
     robot_args = _included_arguments(_share('fer_ros2_bringup', 'launch',
                                             'fer_manipulation.launch.py'))
-    robot_names = {a.name for a in robot_args}
-    hand_args = [a for a in _included_arguments(_share('fer_hand_mjc', 'launch',
-                                                       'hand_mjc.launch.py'))
-                 if a.name not in HAND_OWN and a.name not in robot_names]
     declared = []
     for a in robot_args:
         declared.append(DeclareLaunchArgument(
             a.name, default_value=ROBOT_DEFAULTS.get(a.name, a.default_value),
             description=a.description))
-    for a in hand_args:
-        declared.append(DeclareLaunchArgument(
-            a.name, default_value=HAND_DEFAULTS.get(a.name, a.default_value),
-            description=f'Stage C hand: {a.description}'))
     declared += [
         DeclareLaunchArgument('stage', default_value='A', choices=list(STAGES),
-                              description='A home, B static goal, C scenario hand, D tracker '
-                                          'recording, E Follow the tracked hand, F anticipation '
-                                          'v1.'),
+                              description='A home, B static goal, D tracker recording, E '
+                                          'Follow the tracked hand, F anticipation v1 (C, the '
+                                          'simulated hand: fer_handover_demo stage_c.launch.py).'),
         DeclareLaunchArgument('robot', default_value='true', choices=['true', 'false'],
                               description="true: start the robot too; false: only the stage's "
                                           'nodes, for a robot started elsewhere.'),
@@ -308,9 +278,6 @@ def generate_launch_description() -> LaunchDescription:
         DeclareLaunchArgument('static_goal_xyz', default_value='0.40 0.0 0.35',
                               description='Stage B: static_goal in base, m (the goal point is '
                                           'offset_z above it; inside the workspace box).'),
-        DeclareLaunchArgument('scenario', default_value='R5_slow_reach', choices=_scenarios(),
-                              description='Stage C: hand scenario (fer_hand_mjc/scenarios).'),
-        DeclareLaunchArgument('seed', default_value='1', description='Stage C: scenario seed.'),
         DeclareLaunchArgument('tracker_topic', default_value='/hand/pose',
                               description="Stages D-F: the tracker bridge's hand measurements "
                                           '(geometry_msgs/PoseWithCovarianceStamped).'),
@@ -330,4 +297,4 @@ def generate_launch_description() -> LaunchDescription:
                               description='Parameters of the fer_handover nodes.'),
     ]
     return LaunchDescription(declared + [
-        OpaqueFunction(function=launch_setup, args=[robot_args, hand_args])])
+        OpaqueFunction(function=launch_setup, args=[robot_args])])

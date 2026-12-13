@@ -1,16 +1,16 @@
 # fer_handover: the handover layer
 
 Handover-specific processing between the tracked hand and the motion backend: a Kalman filter on
-the hand pose, a tracker-fault injector for tests, the handover target (anticipation v1:
+the hand pose, the handover target (anticipation v1:
 distance blend, stop on retreat; v2 optional), the success detector that sends the release
-signal, and a one-command simulation demo. Later stages (the real tracker bridge) belong here too. `fer_moveit`'s
+signal, and the launch files for the real robot. Later stages (the real tracker bridge) belong here too. `fer_moveit`'s
 Follow stays a generic "move the gripper towards a target" action. Measurements and estimates are
 messages, not TF: the hand (simulated, replayed or tracked) is a
 `geometry_msgs/PoseWithCovarianceStamped` topic, the estimate and the target are
 `nav_msgs/Odometry` (pose and velocity under one stamp), which Follow reads with its velocity.
 
 ```
-/hand/pose ──(hand_faults, tests only)──► /hand_noisy/pose ──► hand_estimator ──► ~/odometry ──┐
+/hand/pose (tracker bridge; in tests the simulated hand) ────► hand_estimator ──► ~/odometry ──┐
 (PoseWithCovarianceStamped)                                     (+ TF hand_filtered,           │
                                                                  hand_predicted, for RViz)     ▼
                        TF fer_hand_tcp, Follow's workspace (motion server parameters) ──► handover_target
@@ -25,7 +25,6 @@ messages, not TF: the hand (simulated, replayed or tracked) is a
 | `hand_estimator` | `input_topic` (`/hand/pose`, `PoseWithCovarianceStamped`; a measurement in another frame than `reference_frame` is transformed with TF) | `~/odometry` (`nav_msgs/Odometry`: filtered pose + covariance in `base`, velocity and angular velocity + covariance in the hand's frame `hand_filtered`, one stamp: the measurement's); `~/predicted` (`PoseWithCovarianceStamped`, `horizon` s ahead); TF `hand_filtered`, `hand_predicted` (for RViz); `~/innovation` (`Float64MultiArray` [t, nis_pos, nis_rot, accepted_pos, accepted_rot, restarted_pos, restarted_rot]) |
 | `handover_target` | `odometry_topic` (`/hand_estimator/odometry`), TF `base` → `fer_hand_tcp` (gripper; velocity by finite difference), Follow's workspace box and reach limit read once from the motion server's `follow_workspace_*` parameters (`workspace_from`) | `~/odometry` (`nav_msgs/Odometry`, what Follow follows: the target with its velocity, 0 while stopped, else the low-passed difference of its positions, and the hand's angular velocity), stamped with the hand sample's stamp; TF `handover_target` (for RViz); `~/state` [t, mode (0 tracking, 1 stopped, 2 resuming), reason (0 none, 1 retreat, 2 leaving), weight, distance, radial_speed]; mode changes logged |
 | `handover_settled` | `odometry_topic` (`/hand_estimator/odometry`, its pose), TF `base` → `fer_hand_tcp` | `~/state` [t, settled, distance, motion, streak]; `/handover/release` (`std_msgs/Header`, frame_id `auto`) once per success with `release_source: auto`; service `~/reset` |
-| `hand_faults` (tests) | `input_topic` (`/hand/pose`) | `output_topic` (`/hand_noisy/pose`, same stamp and frame, covariance = the noise's): white noise, dropouts (no samples), single outliers, no latency; `~/fault` [t, published, outlier] as ground truth |
 
 **One clock.** Every node takes its times from the hand samples' stamps (novelty, hold timers,
 release) and runs with `use_sim_time` = (robot `hardware` == `mujoco`): the launch files set it as
@@ -154,7 +153,7 @@ overrides the parameter file.
 
 ```bash
 ros2 launch fer_handover hand_estimator.launch.py                 # filter /hand/pose
-ros2 launch fer_handover hand_estimator.launch.py faults:=true    # /hand/pose -> /hand_noisy/pose -> filter
+ros2 launch fer_handover hand_estimator.launch.py input_topic:=/hand_noisy/pose  # another input
 ros2 launch fer_handover hand_estimator.launch.py target:=true    # + handover_target
 ros2 launch fer_handover hand_estimator.launch.py target:=true settled:=true \
     retreat_reference:=person                                     # + success detector, person rule
@@ -166,58 +165,18 @@ Parameters: `config/hand_estimator.yaml` (every default = v1); `config/anticipat
 `follow_workspace_*` in the motion server; `handover_target` reads it from there at start and
 publishes nothing until it has.
 
-## Demo in the simulation (`handover_demo.launch.py`)
+## Simulation and experiments
 
-One command starts the MuJoCo robot with RViz, the scenario hand (`fer_hand_mjc`), the fault
-injector, the estimator, the target, the success detector and a driver
-(`scripts/handover_demo.py`). The driver homes the arm, starts Follow on `handover_target`, starts
-the scenario and ends Follow on the release signal (`repeat` handovers in a row; it does not reset
-the success detector, which re-arms by itself). It rides out start-up races: goals are sent until
-the motion server accepts them, a failed home move is repeated for up to 60 s, and a Follow goal
-that ends before the hand starts (gripper TF not known yet) is sent again for up to 10 s.
-
-```bash
-ros2 launch fer_handover handover_demo.launch.py bringup:=light scenario:=C9_side_then_curve \
-    variant:=v2 log_level:=info
-```
-
-| Argument | Values (default first) | Meaning |
-|---|---|---|
-| `scenario` | `N1_reach_present`, any file in `fer_hand_mjc/scenarios` | the hand's motion |
-| `variant` | `v1`, `v2` | anticipation version (v2 = IMM + reach-end prediction) |
-| `retreat_reference` | `person`, `base`, `reach_start` | stop rule (package default `base`) |
-| `follow_ahead_band` | `0.03`, `0` = off | Follow feed-forward only behind the goal (package default 0) |
-| `workspace` | `current`, `wide` | Follow box (wide = larger box + reach limit; the target reads it from Follow) |
-| `release_source` | `auto`, `manual` | release from the success detector or by hand |
-| `orientation_mode` | `hold`, `full` | Follow orientation mode |
-| `bringup` | `full`, `light` | robot bringup (`light` = `sim_light.launch.py`) |
-| `repeat`, `seed`, `offset_z`, `speed_scaling`, `faults`, `log_level` | | as named; `log_level:=info` shows the nodes' messages |
-
-The demo defaults `person` and `0.03` are the setup of the simulation campaign; the package
-defaults stay `base` and 0. `retreat_reference:=base follow_ahead_band:=0` gives the package
-behaviour back. `workspace` and `follow_ahead_band` go into a temporary copy of `fer_moveit`'s
-motion server parameters; an explicit `motion_server_params_file` is used unchanged. The launch
-logs the active configuration (`handover demo: …`).
-
-**`handover_demo_sim_dynamics.launch.py`**: the same demo with the robot dynamics of the
-simulation campaign, every argument forwarded. It sets `FER_SIM_DAMPING=0` and
-`FER_SIM_FRICTION=0.27,0.44,0.32,0.64,0.42,0.15,0.28` (MuJoCo joint damping off, friction loss
-identified for the FER; see `fer_ros2_bringup`) before the robot description is built, and logs
-this as a `NON-DEFAULT` warning. `sim_damping` and `sim_friction` change the values (one or 7).
-`handover_demo.launch.py` alone keeps upstream's `dynamics.yaml`.
-
-**`sim_light.launch.py`** (`bringup:=light`): the platform bringup without grasp planner, gripper
-server and mock perception, and `joint_state_broadcaster` at `joint_state_rate` (200 Hz; the
-controllers stay at 1000 Hz). Each difference is logged as a `NON-DEFAULT` warning; the platform's
-launch files are unchanged. The idle simulation uses 3.8 instead of 8.4 cores; 52 runs repeated in
-both setups agreed within the run-to-run noise. The real robot publishes joint states at 30 Hz
-anyway.
+The simulated hand (`fer_hand_sim`), the tracker-fault injector (`fer_hand_faults`), the
+one-command demo, the light simulation bringup, the demo driver and the robot stage C with the
+simulated hand live in the separate experiments repository (`fer_handover_experiments`), built as
+a second workspace on top of this one. This package holds what the robot needs.
 
 ## On the real robot (`handover_robot.launch.py`)
 
 The robot (`fer_manipulation.launch.py`, every argument forwarded, `hardware:=real` by default)
 and, per `stage`, what that stage needs. Nothing moves at start: the launch prints the operator's
-goals for the stage (home, Follow, start the hand, manual release, `ros2 bag record`), and Ctrl+C
+goals for the stage (home, Follow, manual release, `ros2 bag record`), and Ctrl+C
 on a sent goal cancels it.
 
 ```bash
@@ -228,7 +187,7 @@ ros2 launch fer_handover handover_robot.launch.py robot_ip:=<FCI address> stage:
 |---|---|---|
 | `A` | robot only; home | — |
 | `B` | static goal at `static_goal_xyz` in `base`: `/static_goal` (`nav_msgs/Odometry`, stamp 0 = static) and TF `static_goal` for RViz | `/static_goal` |
-| `C` | scenario hand without MuJoCo (`backend:=kinematic`, waits for `/hand_mjc/start`), estimator, target, success detector; nobody within reach | `/handover_target/odometry` |
+| `C` | the simulated hand as the tracker, nobody within reach: `fer_handover_demo stage_c.launch.py` in the experiments repository (this launch at stage `F` with `tracker_topic:=/hand_sim/pose`) | `/handover_target/odometry` |
 | `D` | robot only, standing still; the tracker bridge publishes the hand on `tracker_topic` (`/hand/pose`, `PoseWithCovarianceStamped`); record | — |
 | `E` | estimator (on `tracker_topic`), target, success detector | `/hand_estimator/odometry` |
 | `F` | as `E` (anticipation v1) | `/handover_target/odometry` |
@@ -250,7 +209,7 @@ the robot; `hardware:=mujoco` rehearses a stage in the simulation.
 `test_kalman` (initialisation, constant velocity through noise, better than the finite
 difference on a reach, innovation consistency on model data, outlier rejection, jump
 re-acquisition, stale samples, prediction, orientation from any start and through sign flips,
-orientation outliers, settings), `test_fault_model` (pass-through, rates, seeds, settings) and
+orientation outliers, settings) and
 `test_target_provider` (blend far / between / near, lead cap, hysteresis, blend rate, no stop on a
 reach or a short pull-back, retreat freezes where the gripper stops (with offset), leaving the
 workspace, resume and glide without a jump, staying stopped outside, orientation prediction,

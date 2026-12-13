@@ -1,5 +1,5 @@
 """
-Hand estimator (Kalman filter), optional fault injector and handover target.
+Hand estimator (Kalman filter), optionally the handover target and the success detector.
 
 use_sim_time:=true when the hand and the robot run in MuJoCo: every node on the one /clock.
 """
@@ -15,9 +15,8 @@ from launch_ros.substitutions import FindPackageShare
 def launch_setup(context, *args, **kwargs) -> List[Node]:
     params_file = LaunchConfiguration('params_file').perform(context)
     log_level = LaunchConfiguration('log_level').perform(context)
-    faults = LaunchConfiguration('faults').perform(context).lower() == 'true'
+    input_topic = LaunchConfiguration('input_topic').perform(context)
     horizon = LaunchConfiguration('horizon').perform(context)
-    seed = LaunchConfiguration('seed').perform(context)
     target = LaunchConfiguration('target').perform(context).lower() == 'true'
     settled = LaunchConfiguration('settled').perform(context).lower() == 'true'
     release_source = LaunchConfiguration('release_source').perform(context)
@@ -27,7 +26,7 @@ def launch_setup(context, *args, **kwargs) -> List[Node]:
         raise ValueError("use_sim_time must be 'true' or 'false'")
     sim_time = {'use_sim_time': use_sim_time == 'true'}
 
-    estimator = {'input_topic': '/hand_noisy/pose'} if faults else {}
+    estimator = {'input_topic': input_topic} if input_topic else {}
     if horizon:
         estimator['horizon'] = float(horizon)
     nodes = [
@@ -35,12 +34,6 @@ def launch_setup(context, *args, **kwargs) -> List[Node]:
              output='both', arguments=['--ros-args', '--log-level', log_level],
              parameters=[params_file, estimator, sim_time]),
     ]
-    if faults:
-        overrides = {'seed': int(seed)} if seed else {}
-        nodes.append(
-            Node(package='fer_handover', executable='hand_faults', name='hand_faults',
-                 output='both', arguments=['--ros-args', '--log-level', log_level],
-                 parameters=[params_file, overrides, sim_time]))
     if target:
         overrides = {'retreat_reference': retreat_reference} if retreat_reference else {}
         nodes.append(
@@ -62,21 +55,19 @@ def generate_launch_description() -> LaunchDescription:
             'params_file',
             default_value=PathJoinSubstitution(
                 [FindPackageShare('fer_handover'), 'config', 'hand_estimator.yaml']),
-            description='Parameters of hand_estimator, hand_faults and handover_target.'),
+            description='Parameters of hand_estimator, handover_target and handover_settled.'),
         DeclareLaunchArgument('log_level', default_value='info', description='ROS log level.'),
         DeclareLaunchArgument(
             'use_sim_time', default_value='false',
             description='true: every node on /clock (hand and robot in MuJoCo); false: wall '
                         'time.'),
         DeclareLaunchArgument(
-            'faults', default_value='false',
-            description='true: start hand_faults (/hand/pose -> /hand_noisy/pose) and filter '
-                        'its output.'),
+            'input_topic', default_value='',
+            description="The hand's measurements (PoseWithCovarianceStamped); '' keeps "
+                        'params_file (/hand/pose).'),
         DeclareLaunchArgument(
             'horizon', default_value='',
             description="Prediction horizon of hand_predicted in s; '' keeps params_file."),
-        DeclareLaunchArgument(
-            'seed', default_value='', description="Seed of hand_faults; '' keeps params_file."),
         DeclareLaunchArgument(
             'target', default_value='false',
             description='true: also start handover_target (the frame Follow follows).'),

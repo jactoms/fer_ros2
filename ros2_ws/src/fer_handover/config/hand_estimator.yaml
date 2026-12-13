@@ -1,11 +1,11 @@
-# fer_handover: hand estimator (Kalman filter), tracker-fault injector, handover target
+# fer_handover: hand estimator (Kalman filter), handover target, success detector
 # (anticipation). Lists must be floats.
 hand_estimator:
   ros__parameters:
     reference_frame: base          # frame the estimate is published in (measurements in another
                                    # frame are transformed with TF)
-    input_topic: /hand/pose        # measurements, PoseWithCovarianceStamped (tracker bridge or the
-                                   # simulated hand; its fault injector's output in tests)
+    input_topic: /hand/pose        # measurements, PoseWithCovarianceStamped (the tracker bridge, or
+                                   # the simulated hand of the experiments repository)
     output_frame: hand_filtered    # child frame of ~/odometry and TF frame for RViz
     predicted_frame: hand_predicted
     horizon: 0.14                  # s, prediction for hand_predicted (lag compensation)
@@ -28,18 +28,6 @@ hand_estimator:
       initial_velocity: 1.0        # rad/s
       gate: 16.27
       max_rejections: 3
-hand_faults:
-  ros__parameters:
-    input_topic: /hand/pose        # clean measurements (the simulated hand)
-    output_topic: /hand_noisy/pose # the faulty tracker's measurements
-    position_noise: 0.001          # m, per axis (white)
-    orientation_noise: 0.0087      # rad, per axis (0.5 deg)
-    dropout_rate: 0.0              # 1/s
-    dropout_duration: 0.3          # s
-    outlier_rate: 0.0              # 1/s
-    outlier_size: 0.10             # m
-    outlier_angle: 0.5             # rad
-    seed: 0
 handover_target:
   ros__parameters:
     reference_frame: base

@@ -24,7 +24,6 @@ find_package(tf2_ros REQUIRED)
 # Core: no ROS, Eigen only (filters, fault model, target provider).
 add_library(handover_core STATIC
   src/core/kalman.cpp
-  src/core/fault_model.cpp
   src/core/target_provider.cpp
   src/core/reach_predictor.cpp
   src/core/settled_detector.cpp
@@ -40,10 +39,6 @@ add_executable(hand_estimator src/hand_estimator_node.cpp)
 target_link_libraries(hand_estimator handover_core)
 ament_target_dependencies(hand_estimator ${node_dependencies})
 
-add_executable(hand_faults src/hand_faults_node.cpp)
-target_link_libraries(hand_faults handover_core)
-ament_target_dependencies(hand_faults ${node_dependencies})
-
 add_executable(handover_target src/handover_target_node.cpp)
 target_link_libraries(handover_target handover_core)
 ament_target_dependencies(handover_target ${node_dependencies})
@@ -52,9 +47,8 @@ add_executable(handover_settled src/handover_settled_node.cpp)
 target_link_libraries(handover_settled handover_core)
 ament_target_dependencies(handover_settled ${node_dependencies} std_srvs)
 
-install(TARGETS hand_estimator hand_faults handover_target handover_settled
+install(TARGETS hand_estimator handover_target handover_settled
   DESTINATION lib/${PROJECT_NAME})
-install(PROGRAMS scripts/handover_demo.py DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY config launch DESTINATION share/${PROJECT_NAME})
 
 if(BUILD_TESTING)
@@ -68,8 +62,6 @@ if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   ament_add_gtest(test_kalman test/test_kalman.cpp)
   target_link_libraries(test_kalman handover_core)
-  ament_add_gtest(test_fault_model test/test_fault_model.cpp)
-  target_link_libraries(test_fault_model handover_core)
   ament_add_gtest(test_target_provider test/test_target_provider.cpp)
   target_link_libraries(test_target_provider handover_core)
   ament_add_gtest(test_imm test/test_imm.cpp)
