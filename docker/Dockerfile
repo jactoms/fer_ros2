@@ -4,7 +4,7 @@
 #    This Dockerfile is derived from internal Docker tooling developed at
 #    Proximity Robotics & Automation GmbH. It has been adapted for the
 #    Franka Emika Robot (FER) platform: dependency set, user-creation block,
-#    CycloneDDS configuration, libfranka and pinned external packages built
+#    Fast DDS configuration, libfranka and pinned external packages built
 #    from source, colcon build stage, and a single image for x86_64 and
 #    aarch64 have been modified. The
 #    original layering pattern is retained.
@@ -116,7 +116,6 @@ RUN apt-get update && \
     apt-get install -y \
     python3-colcon-common-extensions \
     python3-rosdep \
-    ros-${ROS_DISTRO}-rmw-cyclonedds-cpp \
     ros-${ROS_DISTRO}-ros2-controllers \
     ros-${ROS_DISTRO}-ros2-control \
     ros-${ROS_DISTRO}-rviz2 \
@@ -173,8 +172,8 @@ RUN . /opt/ros/$ROS_DISTRO/setup.sh && \
 # on first use; they are installed here instead, together with pycollada, which trimesh
 # needs for .dae meshes and upstream does not install (still missing at 6838a7f).
 ARG WITH_MUJOCO=0
-ARG MUJOCO_VENDOR_COMMIT=26187d69dd239adc45c121af780d57590d189686
-ARG MUJOCO_ROS2_CONTROL_COMMIT=375a5db49d2c92fcfdd8f88c1376c4fb3eee3a70
+ARG MUJOCO_VENDOR_COMMIT=1c46fbb511b39977aede38aef7c9d335b7f2eb77
+ARG MUJOCO_ROS2_CONTROL_COMMIT=6838a7fe45a4fc0e9a36ea013032c9d2f9537be7
 ARG PYCOLLADA_VERSION=0.9.3
 RUN if [ "$WITH_MUJOCO" = "1" ]; then \
         git clone https://github.com/pal-robotics/mujoco_vendor.git src/mujoco_vendor && \
@@ -187,9 +186,11 @@ RUN if [ "$WITH_MUJOCO" = "1" ]; then \
         colcon build --merge-install --packages-skip-build-finished \
         --cmake-args -DCMAKE_BUILD_TYPE=Release \
         -DBUILD_TESTING=OFF && \
+        . install/setup.sh && \
         install/lib/mujoco_ros2_control/robot_description_to_mjcf.sh --install-only && \
         ~/.ros/ros2_control/.venv/bin/pip3 install --no-input --no-cache-dir \
-        --disable-pip-version-check pycollada==${PYCOLLADA_VERSION}; \
+        --disable-pip-version-check pycollada==${PYCOLLADA_VERSION} && \
+        ~/.ros/ros2_control/.venv/bin/python3 -c "import trimesh, mujoco, obj2mjcf, collada"; \
     else \
         echo "WITH_MUJOCO=${WITH_MUJOCO}, skipping the MuJoCo packages"; \
     fi

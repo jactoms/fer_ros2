@@ -53,7 +53,7 @@ jobs:
       - name: Test
         run: |
           docker run --name ci fer_ros2/ros:ci bash -c \
-            "unset CYCLONEDDS_URI; cd ~/ros2_ws && colcon test --merge-install --executor sequential --event-handlers console_cohesion+ && colcon test-result --verbose"
+            "unset FASTRTPS_DEFAULT_PROFILES_FILE; cd ~/ros2_ws && colcon test --merge-install --executor sequential --event-handlers console_cohesion+ && colcon test-result --verbose"
 
       - name: Collect test results
         if: failure()

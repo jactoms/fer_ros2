@@ -39,8 +39,9 @@ One Dockerfile (`docker/Dockerfile`) serves both architectures. The image tag is
 - The image builds `ros2_ws`; `build_image.sh` copies `build/`, `install/` and `log/` back to
   the host `ros2_ws/`.
 - `run_container.sh` mounts `ros2_ws`, `env` and `data` and sets real-time limits (`rtprio`,
-  `memlock`) on every host; they only take effect on the real robot. `CYCLONEDDS_URI` points
-  at `env/cyclone_dds.xml`.
+  `memlock`) on every host; they only take effect on the real robot.
+- The image uses Fast DDS with `env/fast_dds_1.xml`; `run_container.sh` switches to
+  `env/fast_dds_2.xml`, which limits DDS traffic to listed network interfaces.
 
 Rebuild in the container:
 
@@ -78,7 +79,7 @@ The settings are volatile and are lost on reboot or driver reload.
 ```
 docker/     Dockerfile, build_image.sh, run_container.sh
 ros2_ws/    src/ tracked; build/, install/, log/ ignored
-env/        cyclone_dds.xml
+env/        fast_dds_1.xml, fast_dds_2.xml
 config/     nic_orin_config.sh
 docs/       platform description, status, DDS profiles, legacy documents
 .github/    CI workflow

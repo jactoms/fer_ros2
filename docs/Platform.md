@@ -1,15 +1,15 @@
 # FER ROS 2 Platform
 
-State as of 2026-10-13. Describes what exists, what is tested, the repository layout, known
-limitations and what is open. The migration that produced this state is recorded in
-[`legacy/FER_ROS2_Consolidation_Plan.md`](legacy/FER_ROS2_Consolidation_Plan.md); current
-work is tracked in [`STATUS.md`](STATUS.md).
+State as of 2026-11-25. 
+
+Describes what exists, what is tested, the repository layout, known
+limitations and what is open. Current work is tracked in [`STATUS.md`](STATUS.md).
 
 ## 1. What the platform is
 
 A ROS 2 Jazzy stack for the Franka Emika Robot (FER / Panda, libfranka 0.9.2) that picks and
 places objects with behavior trees. The same packages run on the real robot and in MuJoCo.
-The hardware is a launch argument, `hardware:=real|mujoco|mock`; `mock` has no physics and
+The hardware is a launch argument, `hardware:=real|mujoco|mock`. `mock` has no physics and
 serves launch tests. The real robot is driven from a Jetson Orin AGX (aarch64). The simulation
 runs on x86_64.
 
@@ -52,8 +52,8 @@ runs `colcon test` for every package inside the image, one package at a time, on
 
 It runs on pull requests, on pushes to `jazzy_devel` and `main`, by hand, and weekly without
 the layer cache (picks up new Jazzy package releases and refreshes the cache). Only the layers
-from `COPY ros2_ws/src` on are rebuilt when only code changes. Tests run with Cyclone DDS
-defaults: `env/cyclone_dds.xml` is not part of the image. On failure the test results and logs
+from `COPY ros2_ws/src` on are rebuilt when only code changes. Tests run with Fast DDS
+defaults: `env/` is not part of the image. On failure the test results and logs
 are uploaded for 7 days. `.github/workflows/fer_description.yml` (`description-invariant`)
 still runs the description test on its own.
 
@@ -84,8 +84,8 @@ Externals are not part of the repository. `docker/Dockerfile` clones them at pin
 | libfranka | `0.9.2` | `~/deps` | always |
 | `franka_description` | `72baf5b` | `~/deps_ws` | always |
 | `BehaviorTree.ROS2` | `6c6aa07` | `~/deps_ws` | always |
-| `mujoco_vendor` | `26187d6` | `~/deps_ws` | `WITH_MUJOCO=1` |
-| `mujoco_ros2_control` | `375a5db` | `~/deps_ws` | `WITH_MUJOCO=1` |
+| `mujoco_vendor` | `1c46fbb` | `~/deps_ws` | `WITH_MUJOCO=1` |
+| `mujoco_ros2_control` | `6838a7f` | `~/deps_ws` | `WITH_MUJOCO=1` |
 
 Dependencies point one way: every server depends on `fer_interfaces` and standard messages
 only; `fer_moveit` additionally on MoveIt and `franka_description`; `fer_ros2_bringup` sits on
@@ -256,36 +256,31 @@ Named poses `home` and `view` in `config/poses.yaml`.
 - `fer_moveit`'s `test_contract` failed once when run together with another package's tests
   (likely a shared DDS domain). CI tests one package at a time.
 - The mock launch test on GitHub runners: the motion server gives `move_group` 10 s to come
-  up (§8.2 item 3).
+  up.
 
 ### 8.2 Refinement (observed in recent runs)
 
 1. At `speed_scaling` 0.6 planning runs into joint limits and produces odd arm motions.
 2. After two failed grasps on the first object the tree moves on to the next object. This is
    the current policy; aborting instead is a decision still to make.
-3. Start-up: the motion and gripper servers start after controller activation. The MJCF
-   converter's Python packages and `pycollada` are installed in the image (`~/.ros`), so the
-   first MuJoCo start is as fast as later ones. Bump `mujoco_ros2_control` and
-   `mujoco_vendor` together (HEAD `6838a7f` uses new variables of `mujoco_vendor`); upstream
-   still does not install `pycollada` at `6838a7f`, so the image keeps installing it.
-4. Pilz LIN hits joint acceleration limits at `speed_scaling` 1.0 (quarter-datasheet limits).
-5. Planned trajectories work but are often far from optimal (long joint-7 turns to the
+3. Pilz LIN hits joint acceleration limits at `speed_scaling` 1.0 (quarter-datasheet limits).
+4. Planned trajectories work but are often far from optimal (long joint-7 turns to the
    pre-grasp; `FindReachableGrasp` takes the first reachable candidate).
-6. Execution duration monitoring: re-enable with slack for MuJoCo only (per-controller
+5. Execution duration monitoring: re-enable with slack for MuJoCo only (per-controller
    `allowed_goal_duration_margin`).
-7. Box grasp force 5 N is a MuJoCo workaround shared with the real robot.
-8. Code: the motion server watchdog mixes sim and wall clock; server parameters are read at
+6. Box grasp force 5 N is a MuJoCo workaround shared with the real robot.
+7. Code: the motion server watchdog mixes sim and wall clock; server parameters are read at
    start-up only but not declared read-only; fixed executor thread counts and polling
    intervals; `Gripper` is a `typing.Protocol` (ABC undecided).
-9. RViz logs `trajectory_visualization: No robot state or robot model loaded`.
-10. Real-robot repeat run (2026-11-05), still open:
-    - No recovery while holding an object: a failed lift or place leaves it in the hand
-      (put back, go home, or ask the operator; undecided).
-    - The place is checked only after the grasp; `FindReachable*` allows `may_touch` on
-      other segments than the trees execute.
-    - Success rules: a not-seen object is still retried `pick_attempts` times and counts as
-      a failure; no objects at all is SUCCESS.
-    - `move_group` warns that `planner_id` and the workspace bounds are not set in requests.
+8. RViz logs `trajectory_visualization: No robot state or robot model loaded`.
+9. Real-robot repeat run (2026-11-05), still open:
+   - No recovery while holding an object: a failed lift or place leaves it in the hand
+     (put back, go home, or ask the operator; undecided).
+   - The place is checked only after the grasp; `FindReachable*` allows `may_touch` on
+     other segments than the trees execute.
+   - Success rules: a not-seen object is still retried `pick_attempts` times and counts as
+     a failure; no objects at all is SUCCESS.
+   - `move_group` warns that `planner_id` and the workspace bounds are not set in requests.
 
 ### 8.3 Infrastructure
 

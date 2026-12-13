@@ -73,13 +73,13 @@ All own C++ code is formatted with clang-format 18 (braces on their own line) si
 
 ## Next
 
-0. Open items of the 2026-11-05 repeat runs (`docs/Platform.md` §8.2 item 10): recovery
+0. Open items of the 2026-11-05 repeat runs (`docs/Platform.md` §8.2 item 9): recovery
    while holding an object;
    place checked before the grasp and `may_touch` per segment as executed; success rules
    (not-seen object, no objects); `planner_id` and workspace bounds in requests.
 1. CI follow-up: add `build-and-test (x86_64)` and `build-and-test (aarch64)` as required
    checks on `jazzy_devel`; watch the first GitHub runs of the mock launch test (the motion
-   server waits 10 s for `move_group`, see `docs/Platform.md` §8.2 item 3); later remove
+   server waits 10 s for `move_group`); later remove
    `description-invariant` and `fer_description.yml`, whose test `build-and-test` also runs,
    and update the CI lines in `CLAUDE.md` and `CONTRIBUTING.md`.
 2. Package versions and changelog (all `package.xml` are at 0.0.0); decide before the next
@@ -117,10 +117,6 @@ All own C++ code is formatted with clang-format 18 (braces on their own line) si
 - Fixed executor thread count
 - grasp-versus-world-model mismatch - needs to be watched at runtime
 - MuJoCo scene objects and how they are added to the world_model when sim is used
-- **MuJoCo bump:** `mujoco_ros2_control` (pin `375a5db`, 2026-03-08; HEAD `6838a7f`,
-  release 0.1.4) and `mujoco_vendor` move together. Upstream still does not install
-  `pycollada` (needed for `.dae` meshes); the Dockerfile installs it (`PYCOLLADA_VERSION`)
-  until upstream does.
 - `fer_moveit` `test_contract` failed 2 of 17 once when its tests ran in the same
   container together with `fer_behavior_trees`, and passed in every separate run (2026-10-12).
   Likely tests of different packages sharing a DDS domain; not yet investigated. CI tests
@@ -164,7 +160,6 @@ All own C++ code is formatted with clang-format 18 (braces on their own line) si
 | 2026-10-13 | Old package repositories deleted, not archived | They served no purpose; their history is in `ros2_ws/src` |
 | 2026-10-13 | CI builds `docker/Dockerfile` and runs `colcon test` in the image | The Dockerfile is the only place the pins live; CI tests the image the robot runs, and a red run reproduces with `build_image.sh` |
 | 2026-10-13 | CI images: x86_64 with MuJoCo, aarch64 without | The two images that are used; other combinations would block merges over setups nobody runs |
-| 2026-10-13 | CI tests run with Cyclone defaults (`CYCLONEDDS_URI` unset) | `env/` is not in the image, and the config's 10 MB minimum receive buffer needs a raised `net.core.rmem_max` that GitHub runners do not have |
 | 2026-10-13 | Driver license headers by origin: Franka where the file or its header already names it, Seongjin Bien (multipanda_ros2) otherwise | `ament_copyright` passes; credit follows the upstream history |
 | 2026-10-13 | Own packages carry no per-file license headers; the always-skipped `test_copyright.py` removed from the Python packages | The repository `LICENSE` covers them; the CMake packages already switch the check off |
 | 2026-11-05 | A FREE object missed `lost_after_misses` snapshots in a row becomes LOST; default 1 | Negative evidence, as real perception stacks do: a stale copy blocked the place and was picked; LOST already leaves the scene and is taken over by an unmatched detection. A counter, so a camera can require several misses |
@@ -173,4 +168,6 @@ All own C++ code is formatted with clang-format 18 (braces on their own line) si
 | 2026-11-05 | MoveToPose/MoveToJoints plan from one sample of the measured joints | The held-contact allowance and `move_group`'s start-state check must see the same state |
 | 2026-11-05 | Goal payload numbers go to the blackboard as text | BT.CPP checks a typed entry against the port type at tree creation, so an `int` entry failed `unsigned` ports (`Delay`); text is converted by each port, as an XML attribute is |
 | 2026-11-05 | Mock objects split into `mock_objects_sim.yaml` and `mock_objects_real.yaml`, selected by `hardware` | The real setup (one 7 cm box) and the MuJoCo scene differ; one file broke MuJoCo |
+| 2026-11-05 | Fast DDS; `fast_dds_1.xml` in the image, `fast_dds_2.xml` with an interface whitelist in `run_container.sh` | DDS traffic stays on the listed interfaces, so it does not congest the Wi-Fi |
+| 2026-11-25 | CI tests run with Fast DDS defaults (`FASTRTPS_DEFAULT_PROFILES_FILE` unset) | `env/` is not in the image |
 | 2026-10-13 | `hardware:=mock` with an own overlay (`mock_components/GenericSystem`, position only) | Launch tests without MuJoCo or the robot; upstream's `use_fake_hardware` block has no finger joint, so no gripper controller could run |

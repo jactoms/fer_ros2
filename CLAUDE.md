@@ -20,8 +20,7 @@ x86_64.
   `~/deps_ws`. A pin changes only there.
 - One `.clang-format` in `ros2_ws/src`; the package CMake files point at it by path.
 - Branches: `main` holds releases tagged `jazzy-<version>` and is moved only by the user.
-  `jazzy_devel` takes all work through pull requests; the CI check `description-invariant`
-  must pass.
+  `jazzy_devel` takes all work through pull requests
 
 ## Build and test
 
@@ -50,8 +49,7 @@ x86_64.
 - Servers depend only on `fer_interfaces`. World-model clients are written per package.
 - Objects are boxes only.
 - Controller names: `<interface>_<type>_controller`.
-- C++ is formatted with clang-format 18 using `ros2_ws/src/.clang-format`, with { on its own
-  line everywhere.
+- C++ is formatted with clang-format 18 using `ros2_ws/src/.clang-format`.
 - A top-level launch file declares and forwards every argument of what it includes.
 
 ## Gotchas

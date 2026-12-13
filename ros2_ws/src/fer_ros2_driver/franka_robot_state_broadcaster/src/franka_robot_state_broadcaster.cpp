@@ -109,7 +109,7 @@ controller_interface::return_type FrankaRobotStateBroadcaster::update(
       return controller_interface::return_type::OK;
     }
     realtime_franka_state_publisher->unlockAndPublish();
-    last_pub_ = get_node()->now();
+    last_pub_ = time;
     return controller_interface::return_type::OK;
   }
   else

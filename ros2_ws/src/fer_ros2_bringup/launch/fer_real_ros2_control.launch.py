@@ -73,6 +73,7 @@ def launch_setup(context, *args, **kwargs):
     ros2_control_node = Node(
         package='controller_manager',
         executable='ros2_control_node',
+        prefix='taskset -c 8',
         parameters=param_files,
         remappings=[('~/robot_description', '/robot_description')],
         output='both',
