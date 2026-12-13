@@ -102,11 +102,18 @@ double feedforward_weight(
 namespace
 {
 
-// Cut the component of \p v along the unit vector \p u to at most \p limit (only towards u).
-Eigen::Vector3d limit_along(const Eigen::Vector3d & v, const Eigen::Vector3d & u, double limit)
+// Cut the component of \p v along the unit vector \p u to at most \p limit (only towards u);
+// \p cut is set true if it did.
+Eigen::Vector3d limit_along(
+  const Eigen::Vector3d & v, const Eigen::Vector3d & u, double limit, bool & cut)
 {
   const double along = v.dot(u);
-  return along > limit ? Eigen::Vector3d(v - (along - limit) * u) : v;
+  if (along <= limit)
+  {
+    return v;
+  }
+  cut = true;
+  return v - (along - limit) * u;
 }
 
 }  // namespace
@@ -132,8 +139,9 @@ Eigen::Isometry3d follow_goal(
 Eigen::Matrix<double, 6, 1> follow_twist(
   const Eigen::Isometry3d & tcp, const Eigen::Isometry3d & goal,
   const Eigen::Vector3d & goal_velocity, const FollowGains & gains,
-  const Eigen::Vector3d & goal_angular_velocity)
+  const Eigen::Vector3d & goal_angular_velocity, bool * braking)
 {
+  bool cut = false;
   const Eigen::Vector3d offset = goal.translation() - tcp.translation();
   const double distance = offset.norm();
   const Eigen::Vector3d correction =
@@ -146,7 +154,7 @@ Eigen::Matrix<double, 6, 1> follow_twist(
   {
     linear = limit_along(
       linear, offset / distance,
-      stoppable_speed(distance, gains.stop_acceleration, gains.stop_delay));
+      stoppable_speed(distance, gains.stop_acceleration, gains.stop_delay), cut);
   }
 
   // Rotation that turns the TCP orientation into the goal orientation, in the base frame.
@@ -157,7 +165,11 @@ Eigen::Matrix<double, 6, 1> follow_twist(
   {
     angular = limit_along(
       angular, error.axis(),
-      stoppable_speed(error.angle(), gains.stop_rotation_acceleration, gains.stop_delay));
+      stoppable_speed(error.angle(), gains.stop_rotation_acceleration, gains.stop_delay), cut);
+  }
+  if (braking)
+  {
+    *braking = cut;
   }
 
   Eigen::Matrix<double, 6, 1> twist;

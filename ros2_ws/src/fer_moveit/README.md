@@ -192,12 +192,21 @@ MuJoCo.
 | `speed_scaling` | 0 (refused) | (0, 1], required: the default 0 ends `INVALID_GOAL`, so a goal that leaves it out never runs at full speed. Fraction of the shaping profile's joint velocity limits for this goal (acceleration and jerk unchanged), as for planned moves. Below 1 the whole arm is slower and the TCP can fall behind a moving hand. Ignored (warning) with profile `off` |
 | `target_timeout` | 0.5 s | target not updated this long → `NOT_FOUND` |
 
-**Feedback:** `distance`, TCP to its goal position (m), every `follow_feedback_period`.
+**Feedback**, every `follow_feedback_period` and at once when `status` changes:
+
+| Field | Meaning |
+|---|---|
+| `distance` | TCP to its goal position, m |
+| `status` | what the arm does now, one value (the first that holds, in this order): `STATUS_HALTED` (the Cartesian stream halted, e.g. at a singularity: the arm stands; `UNREACHABLE` after `follow_halt_timeout`), `STATUS_OUTSIDE_WORKSPACE` (goal outside the workspace: the TCP holds at the last goal inside and waits), `STATUS_TARGET_STALE` (no new target sample for longer than `follow_velocity_hold`: no more feed-forward; `NOT_FOUND` after `target_timeout`), `STATUS_BRAKING` (stop-safe cut the approach so the arm can still stop at the goal), `STATUS_TRACKING` (following) |
+
+A lost target is not a status: the goal ends then (`NOT_FOUND`). A client that wants to know
+why the arm is not approaching reads `status`, not its own copy of the workspace.
 
 **Each cycle:**
 
-1. Look up the target in `base`. Its own stamps decide whether a sample is new (the target may
-   run on another clock); stamp 0 = a static frame, always current.
+1. Look up the target in `base`. Its own stamps decide whether a sample is new (only their
+   differences count, so a tracker on its own clock works too); stamp 0 = a static frame,
+   always current.
 2. Goal (`core/follow_law` `follow_goal()`, R0 / Q0 the target / TCP orientation at goal start,
    R the target's now): `HOLD` position target + R0 · offset, orientation Q0; `FULL` position
    target + R · offset, orientation R · R0ᵀ · Q0. Both are the same pose at goal start, so the

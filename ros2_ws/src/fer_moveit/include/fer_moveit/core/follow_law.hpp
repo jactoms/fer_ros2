@@ -122,11 +122,14 @@ double feedforward_weight(
 /// stop_acceleration (stop_rotation_acceleration) > 0 the component towards the goal (about the
 /// error axis) is then cut to stoppable_speed() of the distance (angle), so the TCP can always
 /// stop before the goal's current pose.
+/// \param braking if not null: set to whether that stop-safe cut lowered the linear or the
+///                angular command in this call (Follow's BRAKING status).
 /// \return linear (m/s) then angular (rad/s).
 Eigen::Matrix<double, 6, 1> follow_twist(
   const Eigen::Isometry3d & tcp, const Eigen::Isometry3d & goal,
   const Eigen::Vector3d & goal_velocity, const FollowGains & gains,
-  const Eigen::Vector3d & goal_angular_velocity = Eigen::Vector3d::Zero());
+  const Eigen::Vector3d & goal_angular_velocity = Eigen::Vector3d::Zero(),
+  bool * braking = nullptr);
 
 /// \brief Joint velocity that turns the arm towards a rest posture without moving the TCP.
 ///

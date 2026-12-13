@@ -25,3 +25,18 @@ Outcome outcome                     # CANCELLED (the normal end), INVALID_GOAL, 
                                     # EXECUTION_FAILED, ROBOT_ERROR
 ---
 float32 distance                    # m, TCP position to its target position
+# What the arm does now. One status at a time; when several hold, the first of HALTED,
+# OUTSIDE_WORKSPACE, TARGET_STALE, BRAKING, TRACKING. Sent with every feedback and as soon as it
+# changes. A lost target is not a status: the goal then ends (NOT_FOUND).
+uint8 STATUS_TRACKING=0             # following the target
+uint8 STATUS_OUTSIDE_WORKSPACE=1    # goal (target + offset) outside the workspace: the TCP
+                                    # holds at the last goal inside and waits
+uint8 STATUS_BRAKING=2              # approach cut by stop-safe, so the arm can still stop at
+                                    # the goal: slower than the target, still following
+uint8 STATUS_TARGET_STALE=3         # no new target sample for longer than follow_velocity_hold:
+                                    # the target's velocity is no longer fed forward; the goal
+                                    # ends NOT_FOUND after target_timeout
+uint8 STATUS_HALTED=4               # the Cartesian stream halted (e.g. at a singularity): the
+                                    # arm stands; the goal ends UNREACHABLE after
+                                    # follow_halt_timeout
+uint8 status

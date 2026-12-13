@@ -371,6 +371,40 @@ TEST(FollowLaw, StopSafeRotationCutsTheTurnTowardsTheGoalOrientation)
   EXPECT_NEAR(twist(5), stoppable_speed(0.05, 5.0, 0.12), 1e-12);
 }
 
+TEST(FollowLaw, BrakingTellsWhetherStopSafeCutTheCommand)
+{
+  // Follow's BRAKING status: set exactly when the stop-safe limit lowered the command.
+  FollowGains gains;
+  gains.stop_acceleration = 2.0;
+  gains.stop_rotation_acceleration = 5.0;
+  gains.stop_delay = 0.12;
+  bool braking = false;
+  // 0.54 m/s towards a goal 2 cm ahead: cut (as StopSafeCutsTheWholeCommandTowardsTheGoal).
+  follow_twist(
+    at(0.4, 0, 0.5), at(0.42, 0, 0.5), Eigen::Vector3d(0.5, 0, 0), gains, Eigen::Vector3d::Zero(),
+    &braking);
+  EXPECT_TRUE(braking);
+  // Across: only 0.04 m/s points at the goal, below the limit: not cut.
+  braking = true;
+  follow_twist(
+    at(0.4, 0, 0.5), at(0.42, 0, 0.5), Eigen::Vector3d(0, 0.5, 0), gains, Eigen::Vector3d::Zero(),
+    &braking);
+  EXPECT_FALSE(braking);
+  // The same fast approach with stop-safe off: nothing to cut.
+  braking = true;
+  follow_twist(
+    at(0.4, 0, 0.5), at(0.42, 0, 0.5), Eigen::Vector3d(0.5, 0, 0), {}, Eigen::Vector3d::Zero(),
+    &braking);
+  EXPECT_FALSE(braking);
+  // Rotation alone (position on the goal): the turn towards the goal orientation is cut.
+  Eigen::Isometry3d goal = at(0.4, 0, 0.5);
+  goal.linear() = turn(0.05, Eigen::Vector3d::UnitZ());
+  braking = false;
+  follow_twist(
+    at(0.4, 0, 0.5), goal, Eigen::Vector3d::Zero(), gains, Eigen::Vector3d(0, 0, 2), &braking);
+  EXPECT_TRUE(braking);
+}
+
 TEST(FollowLaw, StopSafeKeepsADelayedAccelerationLimitedArmFromOvershootingAStoppingGoal)
 {
   // The L1 case in 1-D: the goal slides 20 cm in 0.7 s (minimum jerk) and stops; the arm follows

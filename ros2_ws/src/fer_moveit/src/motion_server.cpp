@@ -253,9 +253,10 @@ void MotionServer::execute_follow(
     auto & stream = streamer();
     follow(
       *goal, stream, interrupted, [&moving, &stream] { moving = &stream; },
-      [&feedback, &goal_handle](float distance)
+      [&feedback, &goal_handle](float distance, uint8_t status)
       {
         feedback->distance = distance;
+        feedback->status = status;
         goal_handle->publish_feedback(feedback);
       });
   }
@@ -289,7 +290,7 @@ void MotionServer::execute_follow(
 void MotionServer::follow(
   const Follow::Goal & goal, CartesianStreamer & streamer,
   const std::function<bool()> & interrupted, const std::function<void()> & on_started,
-  const std::function<void(float)> & on_distance)
+  const std::function<void(float, uint8_t)> & on_feedback)
 {
   // speed_scaling is a fraction of the joints' velocity limits (the streamer's shaping), not of
   // a TCP speed: the optional caps follow_max_speed / follow_max_rotation_speed stay as they are.
@@ -345,6 +346,7 @@ void MotionServer::follow(
   auto next = node_->now();
   auto target_seen = next;  // last time the target had a new sample
   auto feedback_due = next;
+  std::optional<uint8_t> reported;  // Follow status in the last feedback
   auto last_status = StreamStatus::Code::OK;
   std::optional<rclcpp::Time> halted_since;  // the stream has reported HALTED since then
   // Commanded, but the TCP does not follow. speed_scaling slows the joints, not the command, so
@@ -376,8 +378,8 @@ void MotionServer::follow(
       throw MotionError(Outcome::NOT_FOUND, "target frame '" + goal.target_frame + "' lost");
     }
     const Eigen::Isometry3d target_pose = to_eigen(target.transform);
-    // Stamp 0: a static frame, always current. Otherwise the target's own stamps count, so
-    // the target may run on another clock (the hand simulation does).
+    // Stamp 0: a static frame, always current. Otherwise the target's own stamps count (only
+    // their differences), so a target on another clock (a tracker's own) still works.
     const double stamp = rclcpp::Time(target.header.stamp).seconds();
     const auto now = node_->now();
     const Eigen::Isometry3d goal_pose =
@@ -417,14 +419,15 @@ void MotionServer::follow(
     command.translation() = held;
     // Feed the target velocity forward only while its samples are fresh: a tracker that stopped
     // sending would otherwise carry the TCP past the last known position until target_timeout.
-    const double feedforward =
-      inside ? follow_velocity_fade_.weight((now - target_seen).seconds()) : 0.0;
+    const double target_age = (now - target_seen).seconds();
+    const double feedforward = inside ? follow_velocity_fade_.weight(target_age) : 0.0;
     const Eigen::Vector3d velocity = feedforward * goal_velocity.velocity();
     const Eigen::Vector3d angular_velocity =
       full ? Eigen::Vector3d(feedforward * target_angular_velocity.velocity())
            : Eigen::Vector3d::Zero();
     const Eigen::Isometry3d tcp = lookup(TCP_FRAME);
-    const auto twist = follow_twist(tcp, command, velocity, gains, angular_velocity);
+    bool braking = false;
+    const auto twist = follow_twist(tcp, command, velocity, gains, angular_velocity, &braking);
     const auto status = streamer.step(twist);
     if (status.code == StreamStatus::Code::INVALID)
     {
@@ -461,9 +464,30 @@ void MotionServer::follow(
         stall.measured_speed(), stall.commanded_speed(), follow_stall_.timeout);
       throw MotionError(Outcome::UNREACHABLE, std::string(speeds) + " (" + status.message + ")");
     }
-    if (now >= feedback_due)
+    // One status, the first that holds: the arm stands, holds outside, has an old target, is
+    // slowed by stop-safe, or simply follows.
+    uint8_t follow_status = Follow::Feedback::STATUS_TRACKING;
+    if (status.code == StreamStatus::Code::HALTED)
     {
-      on_distance(static_cast<float>((goal_pose.translation() - tcp.translation()).norm()));
+      follow_status = Follow::Feedback::STATUS_HALTED;
+    }
+    else if (!inside)
+    {
+      follow_status = Follow::Feedback::STATUS_OUTSIDE_WORKSPACE;
+    }
+    else if (target_age > follow_velocity_fade_.hold)
+    {
+      follow_status = Follow::Feedback::STATUS_TARGET_STALE;
+    }
+    else if (braking)
+    {
+      follow_status = Follow::Feedback::STATUS_BRAKING;
+    }
+    if (now >= feedback_due || reported != follow_status)
+    {
+      on_feedback(
+        static_cast<float>((goal_pose.translation() - tcp.translation()).norm()), follow_status);
+      reported = follow_status;
       feedback_due = now + rclcpp::Duration::from_seconds(follow_feedback_period_);
     }
 

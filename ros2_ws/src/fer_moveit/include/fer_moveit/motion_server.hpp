@@ -72,11 +72,12 @@ private:
 
   void execute_follow(const std::shared_ptr<rclcpp_action::ServerGoalHandle<Follow>> & goal_handle);
   /// The follow loop; returns only by throwing (Interrupted, MotionError).
-  /// \p on_started is called once the arm is commanded, \p on_distance with the feedback.
+  /// \p on_started is called once the arm is commanded, \p on_feedback with the feedback
+  /// (distance, Follow::Feedback::STATUS_*).
   void follow(
     const Follow::Goal & goal, CartesianStreamer & streamer,
     const std::function<bool()> & interrupted, const std::function<void()> & on_started,
-    const std::function<void(float)> & on_distance);
+    const std::function<void(float, uint8_t)> & on_feedback);
   CartesianStreamer & streamer();
   /// Brake the stream until the arm rests; false if it does not within rest_timeout.
   bool halt(CartesianStreamer & streamer);
