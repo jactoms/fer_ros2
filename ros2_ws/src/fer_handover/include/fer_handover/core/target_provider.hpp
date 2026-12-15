@@ -3,6 +3,7 @@
 #include <Eigen/Dense>
 #include <Eigen/Geometry>
 #include <limits>
+#include <optional>
 
 #include "fer_handover/core/reach_predictor.hpp"
 
@@ -243,5 +244,13 @@ private:
   bool have_body_{false};
   bool reach_was_active_{false};
 };
+
+/// \brief Whether an estimate stamped \p estimate_t still rests on a measurement: the newest
+/// measurement (stamped \p measurement_t; none before the first) is at most \p timeout s older.
+///
+/// An estimator that keeps predicting after the measurements stop (robot_localization does once
+/// its sensor_timeout has passed) publishes estimates with fresh stamps, so a consumer's staleness
+/// check on the estimate never sees a lost hand; this check on the measurement does.
+bool measurement_fresh(double estimate_t, std::optional<double> measurement_t, double timeout);
 
 }  // namespace fer_handover

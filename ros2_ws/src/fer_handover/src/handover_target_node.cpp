@@ -22,7 +22,10 @@
 // certainty gate (velocity covariance from the odometry, still probability from the estimator's
 // ~/motion when it runs the IMM), reach-end prediction, standoff, workspace clip, smoothing.
 // Nothing is published while no new hand sample arrives, so Follow's staleness check sees a
-// tracker dropout as on the hand itself. Mode changes are logged.
+// tracker dropout as on the hand itself. With <measurement_topic> set, nothing is published either
+// while the newest raw measurement is more than measurement_timeout older than the hand sample:
+// an estimator that keeps predicting after the tracker stops (robot_localization) would otherwise
+// keep the target fresh, and Follow would never see a lost hand. Mode changes are logged.
 
 #include <chrono>
 #include <cmath>
@@ -34,6 +37,7 @@
 #include <vector>
 
 #include "fer_handover/core/target_provider.hpp"
+#include "geometry_msgs/msg/pose_with_covariance_stamped.hpp"
 #include "geometry_msgs/msg/transform_stamped.hpp"
 #include "nav_msgs/msg/odometry.hpp"
 #include "rclcpp/parameter_client.hpp"
@@ -134,6 +138,30 @@ public:
           still_ = msg->data[1];
         }
       });
+    measurement_topic_ = declare_parameter("measurement_topic", std::string(""));
+    measurement_timeout_ = declare_parameter("measurement_timeout", 0.08);
+    if (!(measurement_timeout_ > 0.0))
+    {
+      throw std::invalid_argument("handover_target: measurement_timeout must be > 0");
+    }
+    if (!measurement_topic_.empty())
+    {
+      measurement_sub_ = create_subscription<geometry_msgs::msg::PoseWithCovarianceStamped>(
+        measurement_topic_, 50,
+        [this](geometry_msgs::msg::PoseWithCovarianceStamped::ConstSharedPtr msg)
+        {
+          const double t = rclcpp::Time(msg->header.stamp).seconds();
+          if (!measurement_t_ || t > *measurement_t_)
+          {
+            measurement_t_ = t;
+          }
+        });
+      RCLCPP_INFO(
+        get_logger(),
+        "handover_target: no target while the newest measurement on %s is more than %.3f s "
+        "older than the hand sample",
+        measurement_topic_.c_str(), measurement_timeout_);
+    }
     state_pub_ = create_publisher<std_msgs::msg::Float64MultiArray>("~/state", 50);
     odometry_pub_ = create_publisher<nav_msgs::msg::Odometry>("~/odometry", 10);
     hand_sub_ = create_subscription<nav_msgs::msg::Odometry>(
@@ -356,6 +384,27 @@ private:
     {
       return;
     }
+    if (!measurement_topic_.empty())
+    {
+      if (!measurement_fresh(t, measurement_t_, measurement_timeout_))
+      {
+        if (!hand_lost_)
+        {
+          RCLCPP_WARN(
+            get_logger(),
+            "handover_target: hand lost: no measurement on %s for more than %.3f s; the target is "
+            "not published (Follow's target_timeout ends the goal)",
+            measurement_topic_.c_str(), measurement_timeout_);
+          hand_lost_ = true;
+        }
+        return;
+      }
+      if (hand_lost_)
+      {
+        RCLCPP_INFO(get_logger(), "handover_target: measurements again, target published");
+        hand_lost_ = false;
+      }
+    }
     Eigen::Vector3d g, gv;
     if (!gripper(g, gv))
     {
@@ -487,6 +536,11 @@ private:
   rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr odometry_pub_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr hand_sub_;
   rclcpp::Subscription<std_msgs::msg::Float64MultiArray>::SharedPtr motion_sub_;
+  rclcpp::Subscription<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr measurement_sub_;
+  std::string measurement_topic_;
+  double measurement_timeout_{0.08};
+  std::optional<double> measurement_t_;
+  bool hand_lost_{false};
   std::optional<double> motion_t_;
   double still_{0.0};
   std::optional<double> last_t_;

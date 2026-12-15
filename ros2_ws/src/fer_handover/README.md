@@ -37,6 +37,16 @@ The estimator publishes only when a new measurement arrives, so a consumer's own
 (Follow's `target_timeout`) sees a dropout exactly as on the raw frame. A rejected measurement
 (outlier) publishes the filter's prediction for that stamp instead.
 
+An estimator that keeps predicting after the measurements stop (robot_localization does once its
+`sensor_timeout` has passed) publishes estimates with fresh stamps, so Follow's `target_timeout`
+would never see a lost hand. With `measurement_topic` set (default empty: off), `handover_target`
+also listens to the raw measurements and publishes no target while the newest one is more than
+`measurement_timeout` (default 0.08 s) older than the hand sample; Follow's `target_timeout` then ends
+the goal as with this package's estimator. Logged once on each change ("hand lost", "measurements
+again"). `measurement_timeout` must lie above the tracker's normal gaps (10 ms at 100 Hz, up to
+~20 ms measured) and below the estimator's own prediction timeout (robot_localization's
+`sensor_timeout`, 0.1 s), so that no prediction can pass.
+
 ## Filters (`core/kalman`, Eigen only, no ROS)
 
 - **Position**: constant velocity, state [p, v], white acceleration of spectral density
@@ -213,7 +223,7 @@ orientation outliers, settings) and
 `test_target_provider` (blend far / between / near, lead cap, hysteresis, blend rate, no stop on a
 reach or a short pull-back, retreat freezes where the gripper stops (with offset), leaving the
 workspace, resume and glide without a jump, staying stopped outside, orientation prediction,
-reset). v2: `test_imm` (still hand: quiet velocity and high still probability; moving hand; fast
+reset, the measurement-age check). v2: `test_imm` (still hand: quiet velocity and high still probability; moving hand; fast
 switch at the start and end of a reach; valid probabilities and covariance; outlier and jump;
 stale samples), `test_reach_predictor` (exact end of clean reaches of 0.6–1.4 s only past their
 peak, with tracker noise, a reach changed in flight converges on the new end, end of the reach),

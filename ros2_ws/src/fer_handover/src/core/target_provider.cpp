@@ -379,4 +379,9 @@ Target TargetProvider::update(
   return out;
 }
 
+bool measurement_fresh(double estimate_t, std::optional<double> measurement_t, double timeout)
+{
+  return measurement_t.has_value() && estimate_t - *measurement_t <= timeout;
+}
+
 }  // namespace fer_handover

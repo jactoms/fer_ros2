@@ -746,4 +746,19 @@ TEST(TargetSettings, PersonDirectionNeedsAHorizontalComponent)
 }
 
 }  // namespace
+TEST(MeasurementFresh, AnEstimateIsFreshOnlyWhileARecentMeasurementExists)
+{
+  // No measurement yet: never fresh.
+  EXPECT_FALSE(measurement_fresh(10.0, std::nullopt, 0.1));
+  // The own filter stamps each estimate with its measurement: age 0.
+  EXPECT_TRUE(measurement_fresh(10.0, 10.0, 0.1));
+  // Within the timeout (one or a few missed samples).
+  EXPECT_TRUE(measurement_fresh(10.1, 10.0, 0.1));
+  // A filter that keeps predicting after the tracker stopped: fresh estimate, old measurement.
+  EXPECT_FALSE(measurement_fresh(10.15, 10.0, 0.1));
+  EXPECT_FALSE(measurement_fresh(12.0, 10.0, 0.1));
+  // A measurement newer than the estimate (it arrived first) is fresh.
+  EXPECT_TRUE(measurement_fresh(10.0, 10.02, 0.1));
+}
+
 }  // namespace fer_handover
