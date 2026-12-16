@@ -11,8 +11,6 @@
 #include <utility>
 #include <vector>
 
-#include "fer_handover/core/kalman.hpp"
-#include "fer_handover/core/reach_predictor.hpp"
 #include "fer_handover/core/target_provider.hpp"
 
 namespace fer_handover
@@ -21,6 +19,13 @@ namespace
 {
 
 constexpr double DT = 0.005;  // 200 Hz, the estimator's rate
+
+/// Position along a minimum-jerk move at normalised time \p tau in [0, 1].
+double minimum_jerk(double tau)
+{
+  const double t = std::clamp(tau, 0.0, 1.0);
+  return t * t * t * (10.0 - 15.0 * t + 6.0 * t * t);
+}
 
 /// Hand at \p p moving with \p v at time \p t.
 HandState hand_at(double t, const Eigen::Vector3d & p, const Eigen::Vector3d & v = {0, 0, 0})
@@ -313,11 +318,11 @@ TEST(TargetProvider, TheOrientationIsNeverPredicted)
   // Far away (weight 1) and turning at 1 rad/s: the target carries the hand's own orientation.
   TargetProvider provider{TargetSettings{}};
   HandState h = hand_at(0.0, {0.45, 0.0, 0.35});
-  h.orientation = from_rotation_vector({0.0, 0.0, 0.3});
+  h.orientation = Eigen::Quaterniond(Eigen::AngleAxisd(0.3, Eigen::Vector3d::UnitZ()));
   h.angular_velocity = {0.0, 0.0, 1.0};
   const Target t = provider.update(h, {0.45, 0.0, 0.75}, Eigen::Vector3d::Zero());
   EXPECT_DOUBLE_EQ(t.weight, 1.0);
-  EXPECT_NEAR(rotation_vector(t.orientation).z(), 0.3, 1e-9);
+  EXPECT_NEAR(t.orientation.angularDistance(h.orientation), 0.0, 1e-9);
 }
 
 TEST(TargetProvider, ResetStartsAfresh)
@@ -354,9 +359,6 @@ TEST(TargetSettings, RejectsV2ValuesOutOfRange)
   s = TargetSettings();
   s.target_max_speed = -1.0;
   EXPECT_THROW(TargetProvider{s}, std::invalid_argument);
-  s = TargetSettings();
-  s.reach.full_progress = 0.1;
-  EXPECT_THROW(TargetProvider{s}, std::invalid_argument);
 }
 
 TEST(TargetProviderV2, DefaultsKeepTheV1Lead)
@@ -366,7 +368,6 @@ TEST(TargetProviderV2, DefaultsKeepTheV1Lead)
   EXPECT_NEAR(t.position.x(), 0.45 - 0.5 * 0.14, 1e-12);
   EXPECT_DOUBLE_EQ(t.horizon, 0.14);
   EXPECT_DOUBLE_EQ(t.gate, 1.0);
-  EXPECT_DOUBLE_EQ(t.reach_confidence, 0.0);
 }
 
 TEST(TargetProviderV2, TheLookAheadIsTheTimeToReachCapped)
@@ -404,22 +405,6 @@ TEST(TargetProviderV2, TheSpeedGateRemovesTheLeadOfAHandAtRest)
   EXPECT_NEAR(t.position.x(), 0.45 + 0.07, 1e-12);
 }
 
-TEST(TargetProviderV2, TheStillProbabilityGatesTheLead)
-{
-  TargetSettings s;
-  s.use_still_probability = true;
-  TargetProvider provider{s};
-  HandState h = hand_at(0.0, {0.45, 0.0, 0.35}, {-0.5, 0.0, 0.0});
-  h.still_probability = 1.0;
-  EXPECT_DOUBLE_EQ(far_step(provider, h).position.x(), 0.45);
-  provider.reset();
-  h.still_probability = 0.25;
-  EXPECT_NEAR(far_step(provider, h).position.x(), 0.45 - 0.75 * 0.07, 1e-12);
-  provider.reset();
-  h.still_probability = std::nan("");  // not known: no gate
-  EXPECT_NEAR(far_step(provider, h).position.x(), 0.45 - 0.07, 1e-12);
-}
-
 TEST(TargetProviderV2, AnUncertainVelocityShrinksTheLead)
 {
   TargetSettings s;
@@ -443,54 +428,6 @@ TEST(TargetProviderV2, TheStandoffShortensTheLead)
   TargetProvider provider{s};
   const Target t = far_step(provider, hand_at(0.0, {0.45, 0.0, 0.35}, {-0.5, 0.0, 0.0}));
   EXPECT_NEAR(t.position.x(), 0.45 - (0.07 - 0.03), 1e-12);
-}
-
-TEST(TargetProviderV2, TheWorkspaceClipKeepsThePredictedGoalInside)
-{
-  TargetSettings s;
-  s.clip_to_workspace = true;
-  s.clip_margin = 0.01;
-  s.max_lead = 1.0;
-  s.horizon = 0.5;
-  TargetProvider provider{s};
-  // Hand at x 0.30 moving -x at 0.5 m/s: v1 would aim 0.25 m ahead, outside the box (x >= 0.25).
-  const Target t = far_step(provider, hand_at(0.0, {0.30, 0.0, 0.35}, {-0.5, 0.0, 0.0}));
-  EXPECT_NEAR(t.position.x(), 0.26, 1e-9);
-  // A hand already outside the box is not pulled in.
-  provider.reset();
-  const Target out = far_step(provider, hand_at(0.0, {0.70, 0.0, 0.35}, {-0.5, 0.0, 0.0}));
-  EXPECT_NEAR(out.position.x(), 0.70 - 0.25, 1e-9);
-}
-
-TEST(TargetProviderV2, ThePredictedEndOfTheReachCapsTheLead)
-{
-  // A 0.35 m minimum-jerk reach in 1 s towards -x, the gripper far away (weight 1, long
-  // look-ahead). With the reach prediction the target never passes where the hand stops; the
-  // constant-velocity lead alone does.
-  const auto max_past = [](bool predict)
-  {
-    TargetSettings s;
-    s.reach_horizon = true;
-    s.horizon_max = 0.6;
-    s.max_lead = 0.5;
-    s.reach_prediction = predict;
-    s.cv_horizon_max = 0.15;
-    TargetProvider provider{s};
-    const Eigen::Vector3d a(0.80, 0.0, 0.35), b(0.45, 0.0, 0.35);
-    double past = -1.0;
-    for (int k = 0; k * DT < 1.6; ++k)
-    {
-      const double t = k * DT, tau = std::clamp(t - 0.2, 0.0, 1.0);
-      const double rate = (tau > 0.0 && tau < 1.0) ? 30 * tau * tau * (1 - tau) * (1 - tau) : 0.0;
-      const Eigen::Vector3d p = a + (b - a) * minimum_jerk(tau), v = (b - a) * rate;
-      const Target out =
-        provider.update(hand_at(t, p, v), {0.45, 0.0, 1.35}, Eigen::Vector3d::Zero());
-      past = std::max(past, b.x() - out.position.x());  // > 0: beyond where the hand stops
-    }
-    return past;
-  };
-  EXPECT_LT(max_past(true), 0.01);
-  EXPECT_GT(max_past(false), 0.015);
 }
 
 TEST(TargetProviderV2, SmoothingBoundsAJumpButNotTheHandsMotion)
@@ -527,36 +464,6 @@ TEST(TargetProviderV2, SmoothingBoundsAJumpButNotTheHandsMotion)
   // exactly on the discrete braking curve).
   EXPECT_LE(max_acc, 2.0 * 1.15);
   EXPECT_NEAR(last.x(), 0.35, 1e-3);  // arrived within 1 s
-}
-
-TEST(TargetProviderV2, NearTheHandOnlyThePredictedEndRemainsWithTheNearOption)
-{
-  // Gripper 5 cm from the goal point (blend weight 0) during a reach: v1-style blending
-  // aims at the hand; with reach_prediction_near the predicted end still counts.
-  const auto lead_near = [](bool near_option)
-  {
-    TargetSettings s;
-    s.reach_prediction = true;
-    s.reach_prediction_near = near_option;
-    s.cv_horizon_max = 0.15;
-    s.max_lead = 0.5;
-    TargetProvider provider{s};
-    const Eigen::Vector3d a(0.80, 0.0, 0.35), b(0.45, 0.0, 0.35);
-    double lead = 0.0;
-    for (int k = 0; k * DT < 1.0; ++k)
-    {
-      const double t = k * DT, tau = std::clamp(t - 0.2, 0.0, 1.0);
-      const double rate = (tau > 0.0 && tau < 1.0) ? 30 * tau * tau * (1 - tau) * (1 - tau) : 0.0;
-      const Eigen::Vector3d p = a + (b - a) * minimum_jerk(tau), v = (b - a) * rate;
-      const Target out = provider.update(
-        hand_at(t, p, v), p + Eigen::Vector3d(0.05, 0.0, 0.0), Eigen::Vector3d::Zero());
-      lead = std::max(lead, out.lead);
-      EXPECT_GE(out.position.x(), b.x() - 0.002);  // never past the stop point (fit error)
-    }
-    return lead;
-  };
-  EXPECT_DOUBLE_EQ(lead_near(false), 0.0);
-  EXPECT_GT(lead_near(true), 0.03);
 }
 
 // ------------------------------------------------------------------------ retreat references
@@ -633,9 +540,9 @@ TEST(RetreatReference, TheBaseRuleStopsACrossingPastTheCentre)
   }
 }
 
-TEST(RetreatReference, ReachStartAndPersonDoNotStopACrossing)
+TEST(RetreatReference, PersonDoesNotStopACrossing)
 {
-  for (const RetreatReference r : {RetreatReference::REACH_START, RetreatReference::PERSON})
+  for (const RetreatReference r : {RetreatReference::PERSON})
   {
     for (const auto & [from, to] : {std::pair{LEFT, RIGHT}, std::pair{RIGHT, LEFT}})
     {
@@ -649,8 +556,7 @@ TEST(RetreatReference, ReachStartAndPersonDoNotStopACrossing)
 
 TEST(RetreatReference, EveryRuleStopsARealWithdraw)
 {
-  for (const RetreatReference r :
-       {RetreatReference::BASE, RetreatReference::REACH_START, RetreatReference::PERSON})
+  for (const RetreatReference r : {RetreatReference::BASE, RetreatReference::PERSON})
   {
     TargetProvider provider{with(r)};
     double stop_t = -1.0;
@@ -662,7 +568,7 @@ TEST(RetreatReference, EveryRuleStopsARealWithdraw)
 
 TEST(RetreatReference, AWithdrawAfterACrossingStillStops)
 {
-  for (const RetreatReference r : {RetreatReference::REACH_START, RetreatReference::PERSON})
+  for (const RetreatReference r : {RetreatReference::PERSON})
   {
     TargetProvider provider{with(r)};
     const auto modes = play(
@@ -674,7 +580,7 @@ TEST(RetreatReference, AWithdrawAfterACrossingStillStops)
 
 TEST(RetreatReference, APullBackStopsAndTheReturnResumes)
 {
-  for (const RetreatReference r : {RetreatReference::REACH_START, RetreatReference::PERSON})
+  for (const RetreatReference r : {RetreatReference::PERSON})
   {
     TargetProvider provider{with(r)};
     const Eigen::Vector3d back(0.58, 0.0, 0.31);
@@ -690,7 +596,7 @@ TEST(RetreatReference, AHandPassingOutOfTheBoxSidewaysIsNotARetreat)
 {
   // Crosses and keeps going out of the box at y = 0.30: no stop by the provider (Follow holds the
   // arm at the wall); a hand leaving towards the person is stopped (next test).
-  for (const RetreatReference r : {RetreatReference::REACH_START, RetreatReference::PERSON})
+  for (const RetreatReference r : {RetreatReference::PERSON})
   {
     TargetProvider provider{with(r)};
     const auto modes = play(
@@ -703,39 +609,13 @@ TEST(RetreatReference, AHandLeavingTowardsThePersonIsLeaving)
 {
   // Presenting near the far wall, then a slow move out of the box towards the person (below the
   // retreat speed): the leaving rule stops it.
-  for (const RetreatReference r : {RetreatReference::REACH_START, RetreatReference::PERSON})
+  for (const RetreatReference r : {RetreatReference::PERSON})
   {
     TargetProvider provider{with(r)};
     const Eigen::Vector3d edge(0.56, 0.0, 0.31), out(0.70, 0.0, 0.31);
     const auto modes = play(provider, BODY, {{edge, 1.0}, {edge, 1.0}, {out, 2.0}}, GRIP);
     EXPECT_TRUE(stopped(modes, StopReason::LEAVING)) << "reference " << static_cast<int>(r);
   }
-}
-
-TEST(RetreatReference, ReachStartUsesTheBaseRuleUntilAReachFromOutsideIsSeen)
-{
-  // The hand starts inside the box: no body side known yet, so the crossing stops as with v1.
-  TargetProvider provider{with(RetreatReference::REACH_START)};
-  EXPECT_TRUE(stopped(
-    play(provider, LEFT, {{LEFT, 0.5}, {RIGHT, 1.0}, {RIGHT, 1.0}}, GRIP), StopReason::NONE));
-}
-
-TEST(RetreatReference, ReachStartFollowsAPersonStandingToTheSide)
-{
-  // Body to the robot's left (+y): a slow move along x is no retreat, moving back towards +y is.
-  TargetProvider provider{with(RetreatReference::REACH_START)};
-  const Eigen::Vector3d body(0.40, 0.85, 0.15), present(0.40, 0.10, 0.31), along(0.52, 0.10, 0.31);
-  double stop_t = -1.0;
-  const auto modes = play(
-    provider, body,
-    {{present, 1.0},
-     {present, 1.0},
-     {along, 1.2},
-     {along, 1.0},
-     {Eigen::Vector3d(0.52, 0.40, 0.31), 0.6}},
-    GRIP, &stop_t);
-  EXPECT_TRUE(stopped(modes, StopReason::NONE));
-  EXPECT_GT(stop_t, 4.2);  // only in the last move
 }
 
 TEST(TargetSettings, PersonDirectionNeedsAHorizontalComponent)

@@ -1,39 +1,80 @@
-# fer_handover: hand estimator (Kalman filter), handover target, success detector
+# fer_handover: hand estimator (robot_localization's EKF), handover target, success detector
 # (anticipation). Lists must be floats.
 hand_estimator:
+  # robot_localization's EKF (ekf_node, started as "hand_estimator" by the launch files, its
+  # odometry/filtered remapped to /hand_estimator/odometry). State: x y z, roll pitch yaw, their
+  # velocities and accelerations. Set as a constant-velocity filter: the measured pose corrects it;
+  # between frames the velocity may change randomly (process noise on velocity 0.3 per second, the
+  # same white-acceleration noise the hand scenarios were tuned with); acceleration is practically
+  # not driven (pose-only input hardly observes it). Measurement noise is each message's own
+  # covariance, so the tracker bridge must fill it.
   ros__parameters:
-    reference_frame: base          # frame the estimate is published in (measurements in another
-                                   # frame are transformed with TF)
-    input_topic: /hand/pose        # measurements, PoseWithCovarianceStamped (the tracker bridge, or
-                                   # the simulated hand of the experiments repository)
-    output_frame: hand_filtered    # child frame of ~/odometry and TF frame for RViz
-    predicted_frame: hand_predicted
-    horizon: 0.14                  # s, prediction for hand_predicted (lag compensation)
-    position:
-      process_noise: 0.3           # m^2/s^3, white acceleration (constant-velocity model); tuned
-                                   # on the scenario library (N1-N4, P1, 1 mm noise)
-      measurement_noise: 0.001     # m, per axis (the fault injector's default noise)
-      initial_velocity: 1.0        # m/s, standard deviation at start
-      gate: 16.27                  # chi-square 3 DoF 99.9 %; 0 = no gate
-      max_rejections: 3            # rejected in a row -> restart (a real jump, not an outlier)
-      # Anticipation v2: imm = interacting multiple model, constant velocity + still (the velocity
-      # settles to 0 at rest; ~/motion publishes the still probability). cv = v1.
-      model: cv
-      still_position_noise: 0.0001  # m^2/s, still model: position random walk (drift ~1 cm/s^0.5)
-      still_velocity_noise: 0.01    # m/s, still model: velocity allowed per step
-      switch_rate: 2.0              # 1/s, Markov switching rate between the models
-    orientation:
-      process_noise: 0.3           # rad^2/s^3; tuned on N4 (0.5 deg noise)
-      measurement_noise: 0.0087    # rad, per axis (0.5 deg)
-      initial_velocity: 1.0        # rad/s
-      gate: 16.27
-      max_rejections: 3
+    frequency: 100.0
+    sensor_timeout: 0.1          # s without a measurement: robot_localization predicts on its own;
+                                 # handover_target's measurement_timeout (0.08) stays below it
+    two_d_mode: false
+    publish_tf: false            # the hand is not a frame of the robot's TF tree
+    publish_acceleration: false
+    permit_corrected_publication: false
+    print_diagnostics: true
+    world_frame: base            # estimate in base; a measurement in another frame is transformed
+    odom_frame: base
+    map_frame: map
+    base_link_frame: hand_filtered   # child_frame_id of the estimate (its twist is in this frame)
+    pose0: /hand/pose            # the tracker's PoseWithCovarianceStamped (launch: input_topic)
+    pose0_config: [true,  true,  true,
+                   true,  true,  true,
+                   false, false, false,
+                   false, false, false,
+                   false, false, false]
+    pose0_queue_size: 20
+    pose0_differential: false
+    pose0_relative: false
+    pose0_rejection_threshold: 4.74   # Mahalanobis, = chi-square 6 DoF 99.9 %: outliers rejected
+    # Per second (robot_localization multiplies by the step): position/orientation 1e-5,
+    # velocity/angular velocity 0.3, acceleration 1e-6.
+    process_noise_covariance: [1.0e-5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                              0.0, 1.0e-5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                              0.0, 0.0, 1.0e-5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                              0.0, 0.0, 0.0, 1.0e-5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                              0.0, 0.0, 0.0, 0.0, 1.0e-5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                              0.0, 0.0, 0.0, 0.0, 0.0, 1.0e-5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                              0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.3, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                              0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.3, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                              0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.3, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                              0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.3, 0.0, 0.0, 0.0, 0.0, 0.0,
+                              0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.3, 0.0, 0.0, 0.0, 0.0,
+                              0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.3, 0.0, 0.0, 0.0,
+                              0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0e-6, 0.0, 0.0,
+                              0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0e-6, 0.0,
+                              0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0e-6]
+    # Unknown velocity at start: 1 m/s, 1 rad/s standard deviation.
+    initial_estimate_covariance: [1.0e-6, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                                 0.0, 1.0e-6, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                                 0.0, 0.0, 1.0e-6, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                                 0.0, 0.0, 0.0, 1.0e-4, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                                 0.0, 0.0, 0.0, 0.0, 1.0e-4, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                                 0.0, 0.0, 0.0, 0.0, 0.0, 1.0e-4, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                                 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                                 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                                 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                                 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                                 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0,
+                                 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0,
+                                 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0e-6, 0.0, 0.0,
+                                 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0e-6, 0.0,
+                                 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0e-6]
 handover_target:
   ros__parameters:
     reference_frame: base
     gripper_frame: fer_hand_tcp
     output_frame: handover_target  # child frame of ~/odometry (what Follow follows), TF for RViz
     odometry_topic: /hand_estimator/odometry
+    # Lost hand: no target while the newest raw measurement on measurement_topic is more than
+    # measurement_timeout older than the estimate (robot_localization keeps predicting after the
+    # tracker stops; Follow's target_timeout then ends the goal). '' = off.
+    measurement_topic: /hand/pose
+    measurement_timeout: 0.08      # s, above the tracker's normal gaps (~10-20 ms), below sensor_timeout
     gripper_velocity_time_constant: 0.05  # s, low-pass of the gripper velocity
     target_velocity_time_constant: 0.05   # s, low-pass of the target velocity in ~/odometry
     # Follow's workspace (box, reach limit) is read from this node's follow_workspace_* parameters.
@@ -67,9 +108,7 @@ handover_target:
     resume_hold: 0.30              # s
     resume_rate: 2.0               # 1/s
     # Anticipation v2 (core/target_provider). Every value below keeps v1;
-    # config/anticipation_v2.yaml turns them on. motion_topic: the estimator's still probability
-    # (IMM only).
-    motion_topic: /hand_estimator/motion
+    # config/anticipation_v2.yaml turns them on.
     reach_horizon: false           # look-ahead = delay + distance / reach_speed (<= horizon_max)
     delay: 0.14                    # s
     reach_speed: 0.5               # m/s
@@ -78,29 +117,12 @@ handover_target:
     gate_speed_low: 0.0            # m/s, certainty gate ramp on the hand speed (0/0 = off)
     gate_speed_high: 0.0           # m/s
     gate_uncertainty: 0.0          # k of |lead|^2 / (|lead|^2 + k tau^2 tr(Sigma_v)); 0 = off
-    use_still_probability: false   # lead x (1 - still probability)
-    reach_prediction: false        # predicted end of the reach (minimum-jerk fit) blended in
-    reach_prediction_near: false   # the predicted end also when near (the distance blend weights only the rest)
-    reach:
-      speed_window: 0.1            # s, speeds from positions over this window
-      onset_speed: 0.15            # m/s
-      stop_speed: 0.05             # m/s
-      stop_hold: 0.2               # s
-      min_duration: 0.3            # s, fit range of the reach duration
-      max_duration: 2.5            # s
-      min_progress: 0.5            # fraction of the reach before a prediction counts
-      full_progress: 0.75          # full confidence from here
-      max_residual: 0.05           # relative RMS residual of the fit
-      max_distance: 1.0            # m
     standoff: 0.0                  # m, the lead stops this short of the predicted point
-    clip_to_workspace: false       # the predicted goal point stays inside the box
-    clip_margin: 0.01              # m
     target_max_speed: 0.0          # m/s, smoothing of lead changes and jumps (0 = off)
     target_max_acceleration: 0.0   # m/s^2
     # Stop rules' reference: base = away from the base axis (v1; a crossing in front
-    # of the robot is mistaken for a retreat past the centre); reach_start = along the robot ->
-    # person direction estimated from where the last reach from outside the box began; person =
-    # along the fixed person_direction.
+    # of the robot is mistaken for a retreat past the centre); person = along the fixed
+    # person_direction.
     retreat_reference: base
     person_direction: [1.0, 0.0, 0.0]   # robot -> person (x, y used)
 handover_settled:

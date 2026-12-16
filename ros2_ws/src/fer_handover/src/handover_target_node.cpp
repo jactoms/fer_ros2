@@ -15,12 +15,10 @@
 // so the box is defined in one place only. Until they are read, nothing is published.
 //   ~/state  std_msgs/Float64MultiArray  [t, mode (0 tracking, 1 stopped, 2 resuming),
 //                                         reason (0 none, 1 retreat, 2 leaving), weight,
-//                                         distance, radial_speed, horizon, gate,
-//                                         reach_confidence, reach_progress, lead,
-//                                         still_probability (NaN: none), away_speed]
+//                                         distance, radial_speed, horizon, gate, lead,
+//                                         away_speed]
 // Anticipation v2 (optional, see core/target_provider): look-ahead from the time to reach, the
-// certainty gate (velocity covariance from the odometry, still probability from the estimator's
-// ~/motion when it runs the IMM), reach-end prediction, standoff, workspace clip, smoothing.
+// certainty gate (hand speed, velocity covariance from the odometry), standoff, smoothing.
 // Nothing is published while no new hand sample arrives, so Follow's staleness check sees a
 // tracker dropout as on the hand itself. With <measurement_topic> set, nothing is published either
 // while the newest raw measurement is more than measurement_timeout older than the hand sample:
@@ -29,7 +27,6 @@
 
 #include <chrono>
 #include <cmath>
-#include <limits>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -126,18 +123,6 @@ public:
     }
     const auto odometry_topic =
       declare_parameter("odometry_topic", std::string("/hand_estimator/odometry"));
-    const auto motion_topic =
-      declare_parameter("motion_topic", std::string("/hand_estimator/motion"));
-    motion_sub_ = create_subscription<std_msgs::msg::Float64MultiArray>(
-      motion_topic, 20,
-      [this](std_msgs::msg::Float64MultiArray::ConstSharedPtr msg)
-      {
-        if (msg->data.size() >= 2)
-        {
-          motion_t_ = msg->data[0];
-          still_ = msg->data[1];
-        }
-      });
     measurement_topic_ = declare_parameter("measurement_topic", std::string(""));
     measurement_timeout_ = declare_parameter("measurement_timeout", 0.08);
     if (!(measurement_timeout_ > 0.0))
@@ -181,18 +166,12 @@ public:
     RCLCPP_INFO(
       get_logger(),
       "handover_target v2: reach horizon %s (delay %.2f s, %.2f m/s, <= %.2f s); gate speed "
-      "%.2f-%.2f m/s, uncertainty %.2f, still probability %s; reach prediction %s (near %s); "
-      "standoff "
-      "%.3f m; workspace clip %s; smoothing %.2f m/s %.2f m/s2; lead <= %.2f m, cv look-ahead <= "
-      "%.2f s; retreat reference %s",
+      "%.2f-%.2f m/s, uncertainty %.2f; standoff %.3f m; smoothing %.2f m/s %.2f m/s2; lead <= "
+      "%.2f m, cv look-ahead <= %.2f s; retreat reference %s",
       s.reach_horizon ? "on" : "off", s.delay, s.reach_speed, s.horizon_max, s.gate_speed_low,
-      s.gate_speed_high, s.gate_uncertainty, s.use_still_probability ? "on" : "off",
-      s.reach_prediction ? "on" : "off", s.reach_prediction_near ? "on" : "off", s.standoff,
-      s.clip_to_workspace ? "on" : "off", s.target_max_speed, s.target_max_acceleration, s.max_lead,
-      s.cv_horizon_max,
-      s.retreat_reference == RetreatReference::BASE          ? "base axis (v1)"
-      : s.retreat_reference == RetreatReference::REACH_START ? "reach start"
-                                                             : "person direction");
+      s.gate_speed_high, s.gate_uncertainty, s.standoff, s.target_max_speed,
+      s.target_max_acceleration, s.max_lead, s.cv_horizon_max,
+      s.retreat_reference == RetreatReference::BASE ? "base axis (v1)" : "person direction");
   }
 
 private:
@@ -219,25 +198,10 @@ private:
     s.reach_speed = declare_parameter("reach_speed", s.reach_speed);
     s.horizon_max = declare_parameter("horizon_max", s.horizon_max);
     s.cv_horizon_max = declare_parameter("cv_horizon_max", s.cv_horizon_max);
-    s.reach.speed_window = declare_parameter("reach.speed_window", s.reach.speed_window);
     s.gate_speed_low = declare_parameter("gate_speed_low", s.gate_speed_low);
     s.gate_speed_high = declare_parameter("gate_speed_high", s.gate_speed_high);
     s.gate_uncertainty = declare_parameter("gate_uncertainty", s.gate_uncertainty);
-    s.use_still_probability = declare_parameter("use_still_probability", s.use_still_probability);
-    s.reach_prediction = declare_parameter("reach_prediction", s.reach_prediction);
-    s.reach_prediction_near = declare_parameter("reach_prediction_near", s.reach_prediction_near);
-    s.reach.onset_speed = declare_parameter("reach.onset_speed", s.reach.onset_speed);
-    s.reach.stop_speed = declare_parameter("reach.stop_speed", s.reach.stop_speed);
-    s.reach.stop_hold = declare_parameter("reach.stop_hold", s.reach.stop_hold);
-    s.reach.min_duration = declare_parameter("reach.min_duration", s.reach.min_duration);
-    s.reach.max_duration = declare_parameter("reach.max_duration", s.reach.max_duration);
-    s.reach.min_progress = declare_parameter("reach.min_progress", s.reach.min_progress);
-    s.reach.full_progress = declare_parameter("reach.full_progress", s.reach.full_progress);
-    s.reach.max_residual = declare_parameter("reach.max_residual", s.reach.max_residual);
-    s.reach.max_distance = declare_parameter("reach.max_distance", s.reach.max_distance);
     s.standoff = declare_parameter("standoff", s.standoff);
-    s.clip_to_workspace = declare_parameter("clip_to_workspace", s.clip_to_workspace);
-    s.clip_margin = declare_parameter("clip_margin", s.clip_margin);
     s.target_max_speed = declare_parameter("target_max_speed", s.target_max_speed);
     s.target_max_acceleration =
       declare_parameter("target_max_acceleration", s.target_max_acceleration);
@@ -246,18 +210,13 @@ private:
     {
       s.retreat_reference = RetreatReference::BASE;
     }
-    else if (reference == "reach_start")
-    {
-      s.retreat_reference = RetreatReference::REACH_START;
-    }
     else if (reference == "person")
     {
       s.retreat_reference = RetreatReference::PERSON;
     }
     else
     {
-      throw std::invalid_argument(
-        "handover_target: retreat_reference must be base, reach_start or person");
+      throw std::invalid_argument("handover_target: retreat_reference must be base or person");
     }
     s.person_direction = vector3(
       declare_parameter("person_direction", std::vector<double>{1.0, 0.0, 0.0}),
@@ -433,10 +392,6 @@ private:
       }
     }
     hand.velocity_covariance = r * vc * r.transpose();
-    if (motion_t_ && std::abs(*motion_t_ - t) < 0.05)
-    {
-      hand.still_probability = still_;
-    }
     const Target target = provider_->update(hand, g, gv);
 
     if (target.mode != last_mode_)
@@ -510,11 +465,7 @@ private:
       target.radial_speed,
       target.horizon,
       target.gate,
-      target.reach_confidence,
-      target.reach_progress,
       target.lead,
-      std::isfinite(hand.still_probability) ? hand.still_probability
-                                            : std::numeric_limits<double>::quiet_NaN(),
       target.away_speed};
     state_pub_->publish(state);
   }
@@ -535,14 +486,11 @@ private:
   rclcpp::Publisher<std_msgs::msg::Float64MultiArray>::SharedPtr state_pub_;
   rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr odometry_pub_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr hand_sub_;
-  rclcpp::Subscription<std_msgs::msg::Float64MultiArray>::SharedPtr motion_sub_;
   rclcpp::Subscription<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr measurement_sub_;
   std::string measurement_topic_;
   double measurement_timeout_{0.08};
   std::optional<double> measurement_t_;
   bool hand_lost_{false};
-  std::optional<double> motion_t_;
-  double still_{0.0};
   std::optional<double> last_t_;
   std::optional<double> target_t_;
   Eigen::Vector3d target_p_{Eigen::Vector3d::Zero()};

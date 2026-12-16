@@ -1,5 +1,10 @@
 """
-Hand estimator (Kalman filter), optionally the handover target and the success detector.
+Hand estimator (robot_localization's EKF), optionally the handover target and the success detector.
+
+The estimator is robot_localization's ekf_node, started as "hand_estimator" with the parameters of
+params_file (section hand_estimator) and its output remapped to /hand_estimator/odometry, the topic
+handover_target and handover_settled read. input_topic sets both its measurement (pose0) and
+handover_target's measurement_topic (the lost-hand check).
 
 use_sim_time:=true when the hand and the robot run in MuJoCo: every node on the one /clock.
 """
@@ -16,7 +21,6 @@ def launch_setup(context, *args, **kwargs) -> List[Node]:
     params_file = LaunchConfiguration('params_file').perform(context)
     log_level = LaunchConfiguration('log_level').perform(context)
     input_topic = LaunchConfiguration('input_topic').perform(context)
-    horizon = LaunchConfiguration('horizon').perform(context)
     target = LaunchConfiguration('target').perform(context).lower() == 'true'
     settled = LaunchConfiguration('settled').perform(context).lower() == 'true'
     release_source = LaunchConfiguration('release_source').perform(context)
@@ -26,16 +30,16 @@ def launch_setup(context, *args, **kwargs) -> List[Node]:
         raise ValueError("use_sim_time must be 'true' or 'false'")
     sim_time = {'use_sim_time': use_sim_time == 'true'}
 
-    estimator = {'input_topic': input_topic} if input_topic else {}
-    if horizon:
-        estimator['horizon'] = float(horizon)
     nodes = [
-        Node(package='fer_handover', executable='hand_estimator', name='hand_estimator',
+        Node(package='robot_localization', executable='ekf_node', name='hand_estimator',
              output='both', arguments=['--ros-args', '--log-level', log_level],
-             parameters=[params_file, estimator, sim_time]),
+             parameters=[params_file, {'pose0': input_topic} if input_topic else {}, sim_time],
+             remappings=[('odometry/filtered', '/hand_estimator/odometry')]),
     ]
     if target:
         overrides = {'retreat_reference': retreat_reference} if retreat_reference else {}
+        if input_topic:
+            overrides['measurement_topic'] = input_topic
         nodes.append(
             Node(package='fer_handover', executable='handover_target', name='handover_target',
                  output='both', arguments=['--ros-args', '--log-level', log_level],
@@ -63,11 +67,8 @@ def generate_launch_description() -> LaunchDescription:
                         'time.'),
         DeclareLaunchArgument(
             'input_topic', default_value='',
-            description="The hand's measurements (PoseWithCovarianceStamped); '' keeps "
-                        'params_file (/hand/pose).'),
-        DeclareLaunchArgument(
-            'horizon', default_value='',
-            description="Prediction horizon of hand_predicted in s; '' keeps params_file."),
+            description="The hand's measurements (PoseWithCovarianceStamped, with their "
+                        "covariance); '' keeps params_file (/hand/pose)."),
         DeclareLaunchArgument(
             'target', default_value='false',
             description='true: also start handover_target (the frame Follow follows).'),
@@ -79,7 +80,6 @@ def generate_launch_description() -> LaunchDescription:
             description="auto or manual; '' keeps params_file."),
         DeclareLaunchArgument(
             'retreat_reference', default_value='',
-            description="handover_target stop rule: base, reach_start or person; '' keeps "
-                        'params_file.'),
+            description="handover_target stop rule: base or person; '' keeps params_file."),
         OpaqueFunction(function=launch_setup),
     ])

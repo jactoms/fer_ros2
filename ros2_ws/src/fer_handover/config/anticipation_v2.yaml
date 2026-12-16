@@ -1,9 +1,6 @@
-# Anticipation v2 overlay (load after hand_estimator.yaml): IMM estimator and the v2 options of
-# handover_target, as tested in the simulation campaign.
-hand_estimator:
-  ros__parameters:
-    position:
-      model: imm
+# Anticipation v2 overlay (load after hand_estimator.yaml): the v2 options of handover_target
+# (time-to-reach look-ahead, certainty gates, standoff, smoothing). The IMM estimator and the
+# reach-end prediction of the first v2 are removed (the estimator is robot_localization).
 handover_target:
   ros__parameters:
     reach_horizon: true
@@ -15,10 +12,6 @@ handover_target:
     gate_speed_low: 0.05
     gate_speed_high: 0.20
     gate_uncertainty: 1.0
-    use_still_probability: true
-    reach_prediction: true
     standoff: 0.01
-    clip_to_workspace: true
-    clip_margin: 0.01
     target_max_speed: 1.5
     target_max_acceleration: 8.0

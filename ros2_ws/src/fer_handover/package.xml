@@ -4,11 +4,11 @@
   <name>fer_handover</name>
   <version>0.1.0</version>
   <description>
-    Handover layer of the adaptive robot-to-human handover skill: the hand estimator (Kalman or
-    IMM filter on the tracked hand's measurements, outlier gate, prediction; the estimate as
+    Handover layer of the adaptive robot-to-human handover skill: the hand estimator
+    (robot_localization's EKF on the tracked hand's measurements, configured here; the estimate as
     nav_msgs/Odometry), the handover target for Follow (blend of current and predicted hand by
-    distance, retreat stop, reach-end prediction; nav_msgs/Odometry), the success detector that
-    sends the release signal, and the launch files for the real robot.
+    distance, retreat stop, a check that the hand is still measured; nav_msgs/Odometry), the
+    success detector that sends the release signal, and the launch files for the real robot.
   </description>
   <maintainer email="47330917+jactoms@users.noreply.github.com">Tom Jacob</maintainer>
   <license>Apache-2.0</license>
@@ -31,6 +31,7 @@
   <exec_depend>fer_moveit</exec_depend>  <!-- the motion server whose workspace the target reads -->
   <exec_depend>fer_ros2_bringup</exec_depend>
   <exec_depend>python3-yaml</exec_depend>
+  <exec_depend>robot_localization</exec_depend>  <!-- the hand estimator (ekf_node) -->
 
   <test_depend>ament_cmake_gtest</test_depend>
   <test_depend>ament_cmake_clang_format</test_depend>

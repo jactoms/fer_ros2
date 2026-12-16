@@ -225,14 +225,17 @@ def launch_setup(context, robot_args):
         setup['handover'].update(params_file=params_file, faults=False, anticipation='v1')
         log = ['--ros-args', '--log-level', get('server_log_level') or 'info']
         nodes += [
-            Node(package='fer_handover', executable='hand_estimator', name='hand_estimator',
+            # The estimator is robot_localization's EKF (section hand_estimator of params_file).
+            Node(package='robot_localization', executable='ekf_node', name='hand_estimator',
                  output='both', arguments=log,
-                 parameters=[params_file, {'input_topic': get('tracker_topic')}, clock]),
+                 parameters=[params_file, {'pose0': get('tracker_topic')}, clock],
+                 remappings=[('odometry/filtered', '/hand_estimator/odometry')]),
             Node(package='fer_handover', executable='handover_target', name='handover_target',
                  output='both', arguments=log,
                  parameters=[params_file, {'offset': offset,
                                            'retreat_reference': get('retreat_reference'),
-                                           'person_direction': direction}, clock]),
+                                           'person_direction': direction,
+                                           'measurement_topic': get('tracker_topic')}, clock]),
             Node(package='fer_handover', executable='handover_settled', name='handover_settled',
                  output='both', arguments=log,
                  parameters=[params_file, {'offset': offset,
@@ -282,7 +285,7 @@ def generate_launch_description() -> LaunchDescription:
                               description="Stages D-F: the tracker bridge's hand measurements "
                                           '(geometry_msgs/PoseWithCovarianceStamped).'),
         DeclareLaunchArgument('retreat_reference', default_value='person',
-                              choices=['base', 'reach_start', 'person'],
+                              choices=['base', 'person'],
                               description="Stop rules' reference (robot setup person; package "
                                           'default base).'),
         DeclareLaunchArgument('person_direction', default_value='1.0 0.0 0.0',
