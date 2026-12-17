@@ -401,7 +401,36 @@ void MotionServer::follow(
   const bool full = goal.orientation_mode == Follow::Goal::ORIENTATION_FULL;
   const OrientationMode mode = full ? OrientationMode::FULL : OrientationMode::HOLD;
   const Eigen::Matrix3d target_start = target.pose.linear();
-  const Eigen::Isometry3d start = lookup(TCP_FRAME);
+  // The TCP pose from TF must be recent (PoseFreshness), also the one the goal starts from.
+  const FreshnessLimits & fresh_limits = follow_tcp_freshness_;
+  const auto tcp_lost = [&fresh_limits](double age)
+  {
+    char text[256];
+    std::snprintf(
+      text, sizeof(text),
+      "TCP pose (TF base -> %s) older than %.2f s for %.1f s (now %.2f s old): is "
+      "robot_state_publisher running, and on the same clock as the motion server?",
+      TCP_FRAME, fresh_limits.timeout, fresh_limits.lost, age);
+    return MotionError(Outcome::EXECUTION_FAILED, text);
+  };
+  double tcp_stamp = 0.0;
+  Eigen::Isometry3d start = lookup(TCP_FRAME, &tcp_stamp);
+  const auto fresh_until =
+    std::chrono::steady_clock::now() + std::chrono::duration<double>(fresh_limits.lost);
+  while (fresh_limits.timeout > 0.0 &&
+         pose_age(node_->now().seconds(), tcp_stamp) > fresh_limits.timeout)
+  {
+    if (interrupted())
+    {
+      throw Interrupted();
+    }
+    if (std::chrono::steady_clock::now() > fresh_until)
+    {
+      throw tcp_lost(pose_age(node_->now().seconds(), tcp_stamp));
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    start = lookup(TCP_FRAME, &tcp_stamp);
+  }
   const Eigen::Matrix3d tcp_start = start.linear();
 
   streamer.start(goal.speed_scaling);
@@ -432,6 +461,18 @@ void MotionServer::follow(
     stall_limits.min_speed = std::min(stall_limits.min_speed, 0.5 * gains.max_speed);
   }
   StallDetector stall(stall_limits);
+  PoseFreshness tcp_fresh(fresh_limits);
+  // The TCP pose ages of this goal, logged at its end (also to check follow_tcp_timeout).
+  struct TcpAges
+  {
+    rclcpp::Logger logger;
+    double max{0.0};
+    int stale_spells{0};
+    ~TcpAges()
+    {
+      RCLCPP_INFO(logger, "follow: TCP pose up to %.3f s old, stale %d time(s)", max, stale_spells);
+    }
+  } tcp_ages{node_->get_logger()};
   Eigen::Vector3d held = start.translation();  // last goal inside the workspace
   bool holding = false;
   while (true)
@@ -492,63 +533,100 @@ void MotionServer::follow(
     const Eigen::Vector3d velocity = feedforward * goal_velocity;
     const Eigen::Vector3d angular_velocity =
       full ? Eigen::Vector3d(feedforward * target.angular_velocity) : Eigen::Vector3d::Zero();
-    const Eigen::Isometry3d tcp = lookup(TCP_FRAME);
-    bool braking = false;
-    const auto twist = follow_twist(tcp, command, velocity, gains, angular_velocity, &braking);
-    const auto status = streamer.step(twist);
-    if (status.code == StreamStatus::Code::INVALID)
-    {
-      throw MotionError(Outcome::EXECUTION_FAILED, "Cartesian stream: " + status.message);
-    }
-    if (status.code != last_status)
-    {
-      RCLCPP_INFO(node_->get_logger(), "follow: %s", status.message.c_str());
-      last_status = status.code;
-    }
-    // A halt that lasts (e.g. Servo at a singularity: it then blocks every direction) does
-    // not end by itself; give the arm back to the caller, who can recover with a planned move.
-    if (status.code != StreamStatus::Code::HALTED)
-    {
-      halted_since.reset();
-    }
-    else if (!halted_since)
-    {
-      halted_since = now;
-    }
-    else if ((now - *halted_since).seconds() >= follow_halt_timeout_)
-    {
-      throw MotionError(
-        Outcome::UNREACHABLE, "Cartesian stream halted for " +
-                                std::to_string(follow_halt_timeout_) + " s: " + status.message);
-    }
-    // A stream can also slow down almost to zero without ever reporting a halt (Servo near a
-    // singularity: SLOWED down to ~0 % of the command). Judge what the TCP really does.
-    if (stall.update(now.seconds(), twist.head<3>(), tcp.translation()))
-    {
-      char speeds[96];
-      std::snprintf(
-        speeds, sizeof(speeds), "TCP moved %.3f m/s along the commanded %.3f m/s, for %.1f s",
-        stall.measured_speed(), stall.commanded_speed(), follow_stall_.timeout);
-      throw MotionError(Outcome::UNREACHABLE, std::string(speeds) + " (" + status.message + ")");
-    }
-    // One status, the first that holds: the arm stands, holds outside, has an old target, is
-    // slowed by stop-safe, or simply follows.
+    const Eigen::Isometry3d tcp = lookup(TCP_FRAME, &tcp_stamp);
+    const double tcp_age = pose_age(now.seconds(), tcp_stamp);
+    tcp_ages.max = std::max(tcp_ages.max, tcp_age);
+    const bool was_stale = tcp_fresh.stale();
+    const double weight = tcp_fresh.update(now.seconds(), tcp_age);
+    // One status, the first that holds: the TCP pose is old, the arm stands, holds outside, has
+    // an old target, is slowed by stop-safe, or simply follows.
     uint8_t follow_status = Follow::Feedback::STATUS_TRACKING;
-    if (status.code == StreamStatus::Code::HALTED)
+    if (tcp_fresh.stale())
     {
-      follow_status = Follow::Feedback::STATUS_HALTED;
+      // Steering by an old TCP pose would drive the arm past its goal: brake within the
+      // stream's limits and hold until the pose is fresh again; end the goal if it stays old.
+      if (!was_stale)
+      {
+        ++tcp_ages.stale_spells;
+        RCLCPP_WARN(
+          node_->get_logger(),
+          "follow: TCP pose from TF is %.3f s old (limit %.3f s): braking, holding until it is "
+          "fresh again",
+          tcp_age, fresh_limits.timeout);
+      }
+      if (tcp_fresh.lost())
+      {
+        throw tcp_lost(tcp_age);
+      }
+      streamer.halt();
+      halted_since.reset();
+      stall.reset();
+      follow_status = Follow::Feedback::STATUS_TCP_STALE;
     }
-    else if (!inside)
+    else
     {
-      follow_status = Follow::Feedback::STATUS_OUTSIDE_WORKSPACE;
-    }
-    else if (target_age > follow_velocity_fade_.hold)
-    {
-      follow_status = Follow::Feedback::STATUS_TARGET_STALE;
-    }
-    else if (braking)
-    {
-      follow_status = Follow::Feedback::STATUS_BRAKING;
+      if (was_stale)
+      {
+        RCLCPP_INFO(
+          node_->get_logger(),
+          "follow: TCP pose fresh again (%.3f s old); the command ramps back in over %.2f s",
+          tcp_age, fresh_limits.resume);
+      }
+      bool braking = false;
+      const Eigen::Matrix<double, 6, 1> twist =
+        weight * follow_twist(tcp, command, velocity, gains, angular_velocity, &braking);
+      const auto status = streamer.step(twist);
+      if (status.code == StreamStatus::Code::INVALID)
+      {
+        throw MotionError(Outcome::EXECUTION_FAILED, "Cartesian stream: " + status.message);
+      }
+      if (status.code != last_status)
+      {
+        RCLCPP_INFO(node_->get_logger(), "follow: %s", status.message.c_str());
+        last_status = status.code;
+      }
+      // A halt that lasts (e.g. Servo at a singularity: it then blocks every direction) does
+      // not end by itself; give the arm back to the caller, who can recover with a planned move.
+      if (status.code != StreamStatus::Code::HALTED)
+      {
+        halted_since.reset();
+      }
+      else if (!halted_since)
+      {
+        halted_since = now;
+      }
+      else if ((now - *halted_since).seconds() >= follow_halt_timeout_)
+      {
+        throw MotionError(
+          Outcome::UNREACHABLE, "Cartesian stream halted for " +
+                                  std::to_string(follow_halt_timeout_) + " s: " + status.message);
+      }
+      // A stream can also slow down almost to zero without ever reporting a halt (Servo near a
+      // singularity: SLOWED down to ~0 % of the command). Judge what the TCP really does.
+      if (stall.update(now.seconds(), twist.head<3>(), tcp.translation()))
+      {
+        char speeds[96];
+        std::snprintf(
+          speeds, sizeof(speeds), "TCP moved %.3f m/s along the commanded %.3f m/s, for %.1f s",
+          stall.measured_speed(), stall.commanded_speed(), follow_stall_.timeout);
+        throw MotionError(Outcome::UNREACHABLE, std::string(speeds) + " (" + status.message + ")");
+      }
+      if (status.code == StreamStatus::Code::HALTED)
+      {
+        follow_status = Follow::Feedback::STATUS_HALTED;
+      }
+      else if (!inside)
+      {
+        follow_status = Follow::Feedback::STATUS_OUTSIDE_WORKSPACE;
+      }
+      else if (target_age > follow_velocity_fade_.hold)
+      {
+        follow_status = Follow::Feedback::STATUS_TARGET_STALE;
+      }
+      else if (braking)
+      {
+        follow_status = Follow::Feedback::STATUS_BRAKING;
+      }
     }
     if (now >= feedback_due || reported != follow_status)
     {
@@ -626,11 +704,16 @@ void MotionServer::sleep_until(const rclcpp::Time & time)
   }
 }
 
-Eigen::Isometry3d MotionServer::lookup(const std::string & frame) const
+Eigen::Isometry3d MotionServer::lookup(const std::string & frame, double * stamp) const
 {
   try
   {
-    return to_eigen(tf_buffer_->lookupTransform(BASE_FRAME, frame, tf2::TimePointZero).transform);
+    const auto transform = tf_buffer_->lookupTransform(BASE_FRAME, frame, tf2::TimePointZero);
+    if (stamp)
+    {
+      *stamp = rclcpp::Time(transform.header.stamp).seconds();
+    }
+    return to_eigen(transform.transform);
   }
   catch (const tf2::TransformException & e)
   {
@@ -677,12 +760,17 @@ MotionServer::MotionServer(
     node->declare_parameter("follow_stall_min_speed", 0.03),
     node->declare_parameter("follow_stall_ratio", 0.2),
     node->declare_parameter("follow_stall_timeout", 1.5)},
+  follow_tcp_freshness_{
+    node->declare_parameter("follow_tcp_timeout", 0.1),
+    node->declare_parameter("follow_tcp_resume", 0.3),
+    node->declare_parameter("follow_tcp_lost_timeout", 5.0)},
   make_streamer_(std::move(make_streamer)),
   startup_begin_(std::chrono::steady_clock::now())
 {
   // Fail at startup, not on the first Follow goal.
   follow_velocity_fade_.validate();
   follow_stall_.validate();
+  follow_tcp_freshness_.validate();
   if (!(follow_gains_.max_speed >= 0.0) || !(follow_gains_.max_rotation_speed >= 0.0))
   {
     throw std::invalid_argument(
@@ -729,6 +817,13 @@ MotionServer::MotionServer(
       "NON-DEFAULT follow: feed-forward only behind the goal, faded over %.3f m of lead (goal "
       "speeds from %.3f m/s)",
       follow_gains_.ahead_band, follow_gains_.ahead_min_speed);
+  }
+  if (!(follow_tcp_freshness_.timeout > 0.0))
+  {
+    RCLCPP_WARN(
+      node->get_logger(),
+      "NON-DEFAULT follow: follow_tcp_timeout 0, the age check of the TCP pose is OFF: an old pose "
+      "from TF keeps the arm moving towards a goal it has already passed");
   }
 
   tf_buffer_ = std::make_shared<tf2_ros::Buffer>(node->get_clock());

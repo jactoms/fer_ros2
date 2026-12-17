@@ -84,7 +84,8 @@ private:
   /// Sleep until \p time on the node clock.
   /// \throws MotionError TIMEOUT if that clock (sim time) stops advancing.
   void sleep_until(const rclcpp::Time & time);
-  Eigen::Isometry3d lookup(const std::string & frame) const;
+  /// \param stamp if not null: set to the transform's stamp (s; 0 for a static transform).
+  Eigen::Isometry3d lookup(const std::string & frame, double * stamp = nullptr) const;
 
   MotionTarget target_of(const MoveToPose::Goal & goal) const;
   MotionTarget target_of(const MoveToJoints::Goal & goal) const;
@@ -117,6 +118,7 @@ private:
   Workspace follow_workspace_;
   double follow_halt_timeout_;
   StallLimits follow_stall_;
+  FreshnessLimits follow_tcp_freshness_;
 
   StreamerFactory make_streamer_;
   std::unique_ptr<CartesianStreamer> streamer_;

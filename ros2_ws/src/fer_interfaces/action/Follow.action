@@ -27,7 +27,7 @@ Outcome outcome                     # CANCELLED (the normal end), INVALID_GOAL, 
                                     # EXECUTION_FAILED, ROBOT_ERROR
 ---
 float32 distance                    # m, TCP position to its target position
-# What the arm does now. One status at a time; when several hold, the first of HALTED,
+# What the arm does now. One status at a time; when several hold, the first of TCP_STALE, HALTED,
 # OUTSIDE_WORKSPACE, TARGET_STALE, BRAKING, TRACKING. Sent with every feedback and as soon as it
 # changes. A lost target is not a status: the goal then ends (NOT_FOUND).
 uint8 STATUS_TRACKING=0             # following the target
@@ -41,4 +41,9 @@ uint8 STATUS_TARGET_STALE=3         # no new target sample for longer than follo
 uint8 STATUS_HALTED=4               # the Cartesian stream halted (e.g. at a singularity): the
                                     # arm stands; the goal ends UNREACHABLE after
                                     # follow_halt_timeout
+uint8 STATUS_TCP_STALE=5            # the TCP pose from TF is older than follow_tcp_timeout: the
+                                    # arm brakes and holds (`distance` is to that old pose); when
+                                    # it is fresh again, following ramps back in over
+                                    # follow_tcp_resume; the goal ends EXECUTION_FAILED after
+                                    # follow_tcp_lost_timeout
 uint8 status

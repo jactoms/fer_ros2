@@ -2,7 +2,10 @@
 // The TCP sits still at (0.3, 0, 0.5) in base. Targets are nav_msgs/Odometry topics
 // (TargetTopic): the static target /goal is 10 cm ahead in x, /high is above the workspace
 // (default box z <= 0.50), /at_tcp is on the TCP. follow_halt_timeout is 0.3 s; the stall
-// watchdog ends a goal that commands a motion after 1.3 s (contract_fixture.hpp).
+// watchdog ends a goal that commands a motion after 1.3 s (contract_fixture.hpp). With
+// moving_tcp_ the TCP is republished at 100 Hz with fresh stamps instead (as
+// robot_state_publisher does) until freeze_tcp_; a TCP pose older than follow_tcp_timeout (0.1 s)
+// for 0.6 s ends a goal.
 // Each feedback status (Feedback::STATUS_*) is checked where the test produces it.
 
 #include <gtest/gtest.h>
@@ -19,6 +22,7 @@
 #include "fer_interfaces/action/follow.hpp"
 #include "nav_msgs/msg/odometry.hpp"
 #include "tf2_ros/buffer.hpp"
+#include "tf2_ros/transform_broadcaster.hpp"
 #include "tf2_ros/transform_listener.hpp"
 
 namespace fer_moveit
@@ -105,8 +109,24 @@ protected:
       };
     }
     ASSERT_NO_FATAL_FAILURE(start());
-    frames_ = std::make_shared<tf2_ros::StaticTransformBroadcaster>(fakes_);
-    frames_->sendTransform(frame(fakes_, "fer_hand_tcp", 0.3, 0.0, 0.5));
+    if (moving_tcp_)
+    {
+      tcp_broadcaster_ = std::make_shared<tf2_ros::TransformBroadcaster>(fakes_);
+      tcp_timer_ = fakes_->create_wall_timer(
+        10ms,
+        [this]
+        {
+          if (!freeze_tcp_)
+          {
+            tcp_broadcaster_->sendTransform(frame(fakes_, "fer_hand_tcp", 0.3, 0.0, 0.5));
+          }
+        });
+    }
+    else
+    {
+      frames_ = std::make_shared<tf2_ros::StaticTransformBroadcaster>(fakes_);
+      frames_->sendTransform(frame(fakes_, "fer_hand_tcp", 0.3, 0.0, 0.5));
+    }
     goal_ = std::make_unique<TargetTopic>(fakes_, "/goal", 0.4, 0.0, 0.5, goal_yaw_);
     high_ = std::make_unique<TargetTopic>(fakes_, "/high", 0.4, 0.0, 0.9);
     at_tcp_ = std::make_unique<TargetTopic>(fakes_, "/at_tcp", 0.3, 0.0, 0.5);
@@ -173,8 +193,17 @@ protected:
     const auto * s = streamer_.load();
     return s ? s->halts.load() : 0;
   }
+  int steps() const
+  {
+    const auto * s = streamer_.load();
+    return s ? s->steps.load() : 0;
+  }
 
   double goal_yaw_{0.0};
+  bool moving_tcp_{false};
+  std::atomic<bool> freeze_tcp_{false};
+  std::shared_ptr<tf2_ros::TransformBroadcaster> tcp_broadcaster_;
+  rclcpp::TimerBase::SharedPtr tcp_timer_;
   std::atomic<FakeStreamer *> streamer_{nullptr};  // owned by the server
   std::atomic<float> distance_{-1.0f};
   std::atomic<int> status_{-1};
@@ -612,6 +641,85 @@ TEST_F(FollowContract, NewGoalReplacesFollow)
   EXPECT_GE(halts(), 1);
   ASSERT_TRUE(wait(joints_result));
   EXPECT_EQ(joints_result.get().result->outcome.code, Outcome::OK);
+}
+
+TEST_F(FollowContract, OldTcpPoseBrakesAndHoldsThenFollowingRampsBackIn)
+{
+  moving_tcp_ = true;
+  start_follow();
+  auto handle = send_follow(follow_goal());
+  auto result = follow_client_->async_get_result(handle);
+  ASSERT_TRUE(streaming(20));
+  EXPECT_NEAR(streamer_.load()->last_twist()(0), 0.2, 1e-6);
+
+  // The TCP pose stops updating (a lost TF sample): after 0.1 s the arm brakes and holds; no
+  // more commands from the follow law.
+  freeze_tcp_ = true;
+  ASSERT_TRUE(wait_until([this] { return status_.load() == Feedback::STATUS_TCP_STALE; }));
+  const int halts_then = halts();
+  const int steps_then = steps();
+  std::this_thread::sleep_for(200ms);
+  EXPECT_GT(halts(), halts_then);
+  EXPECT_EQ(steps(), steps_then);
+  ASSERT_EQ(result.wait_for(0s), std::future_status::timeout);  // holding, not ended
+
+  // Fresh again: following resumes, ramped back in from 0 over follow_tcp_resume (0.3 s).
+  freeze_tcp_ = false;
+  ASSERT_TRUE(wait_until([this] { return status_.load() == Feedback::STATUS_TRACKING; }));
+  ASSERT_TRUE(wait_until([this, steps_then] { return steps() > steps_then; }));
+  EXPECT_LT(streamer_.load()->last_twist()(0), 0.15);
+  ASSERT_TRUE(wait_until([this] { return streamer_.load()->last_twist()(0) > 0.2 - 1e-6; }, 1s));
+
+  follow_client_->async_cancel_goal(handle);
+  ASSERT_TRUE(wait(result));
+  EXPECT_EQ(result.get().result->outcome.code, Outcome::CANCELLED);
+}
+
+TEST_F(FollowContract, TcpPoseOldTooLongIsExecutionFailedAndTheArmStops)
+{
+  moving_tcp_ = true;
+  start_follow();
+  auto handle = send_follow(follow_goal());
+  auto result = follow_client_->async_get_result(handle);
+  ASSERT_TRUE(streaming(10));
+
+  freeze_tcp_ = true;
+  const auto frozen_at = std::chrono::steady_clock::now();
+  ASSERT_TRUE(wait(result));
+  // Stale after 0.1 s, ended 0.6 s later (follow_tcp_lost_timeout of the fixture).
+  EXPECT_GE(std::chrono::steady_clock::now() - frozen_at, 650ms);
+  EXPECT_TRUE(saw(Feedback::STATUS_TCP_STALE));
+  EXPECT_EQ(result.get().code, rclcpp_action::ResultCode::ABORTED);
+  EXPECT_EQ(result.get().result->outcome.code, Outcome::EXECUTION_FAILED);
+  EXPECT_NE(result.get().result->outcome.message.find("TCP pose"), std::string::npos);
+  EXPECT_GE(halts(), 1);
+}
+
+TEST_F(FollowContract, GoalStartsOnlyFromAFreshTcpPose)
+{
+  moving_tcp_ = true;
+  start_follow();
+  freeze_tcp_ = true;
+  std::this_thread::sleep_for(150ms);  // the TCP pose is older than 0.1 s now
+  auto handle = send_follow(follow_goal());
+  auto result = follow_client_->async_get_result(handle);
+  std::this_thread::sleep_for(300ms);
+  EXPECT_EQ(starts(), 0);  // waiting, the arm not commanded
+  freeze_tcp_ = false;
+  ASSERT_TRUE(streaming(5));
+  EXPECT_EQ(starts(), 1);
+  follow_client_->async_cancel_goal(handle);
+  ASSERT_TRUE(wait(result));
+  EXPECT_EQ(result.get().result->outcome.code, Outcome::CANCELLED);
+
+  // A pose that never becomes fresh: EXECUTION_FAILED after follow_tcp_lost_timeout, the arm
+  // never commanded.
+  freeze_tcp_ = true;
+  std::this_thread::sleep_for(150ms);
+  const auto stale = run<Follow>(follow_client_, follow_goal());
+  EXPECT_EQ(stale.result->outcome.code, Outcome::EXECUTION_FAILED);
+  EXPECT_NE(stale.result->outcome.message.find("TCP pose"), std::string::npos);
+  EXPECT_EQ(starts(), 1);
 }
 
 }  // namespace fer_moveit

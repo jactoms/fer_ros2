@@ -69,6 +69,18 @@ fer_moveit_motion_server:
     follow_stall_min_speed: 0.03        # m/s
     follow_stall_ratio: 0.2
     follow_stall_timeout: 1.5           # s
+    # Old TCP pose: Follow steers by the TCP pose from TF (robot_state_publisher). A lost DDS
+    # sample is resent only with the next heartbeat (Fast DDS: 3 s), and a lookup returns the old
+    # pose meanwhile without an error; steering by it drove the arm 12-30 cm past a hand in
+    # MuJoCo. Older than follow_tcp_timeout: the arm brakes and holds (status TCP_STALE); fresh
+    # again once at most half of it, then the command ramps back in over follow_tcp_resume; old
+    # for follow_tcp_lost_timeout: end with EXECUTION_FAILED. In MuJoCo the pose was normally
+    # 27 ms old (99 %: 57 ms). On the robot measure it again: every goal logs its largest age.
+    # The age compares the TF stamp with this node's clock: on two machines their clocks must be
+    # synchronised. 0 = off.
+    follow_tcp_timeout: 0.1             # s
+    follow_tcp_resume: 0.3              # s
+    follow_tcp_lost_timeout: 5.0        # s
 
     # /motion/follow: jerk-limited shaping of Servo's joint command (Ruckig, core/joint_shaper).
     # Every 10 ms command stays within these limits; one value per joint, fer_joint1..7.

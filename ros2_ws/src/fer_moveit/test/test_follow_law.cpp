@@ -705,4 +705,88 @@ TEST(PostureVelocity, IsCapped)
   EXPECT_NEAR(v.norm(), 0.2, 1e-9);
 }
 
+TEST(PoseAge, StaticAndFutureStampsCountAsCurrent)
+{
+  EXPECT_DOUBLE_EQ(pose_age(100.0, 99.93), 100.0 - 99.93);
+  EXPECT_DOUBLE_EQ(pose_age(100.0, 0.0), 0.0);    // a static transform
+  EXPECT_DOUBLE_EQ(pose_age(100.0, 100.2), 0.0);  // stamped ahead of this clock
+}
+
+TEST(PoseFreshness, FreshPoseGivesTheFullCommand)
+{
+  PoseFreshness fresh(FreshnessLimits{0.1, 0.3, 5.0});
+  for (int i = 0; i < 10; ++i)
+  {
+    EXPECT_DOUBLE_EQ(fresh.update(0.01 * i, 0.06), 1.0);
+  }
+  EXPECT_FALSE(fresh.stale());
+  EXPECT_DOUBLE_EQ(fresh.stale_for(), 0.0);
+}
+
+TEST(PoseFreshness, StaleAboveTheTimeoutFreshAgainOnlyAtHalfThenRampedBackIn)
+{
+  PoseFreshness fresh(FreshnessLimits{0.1, 0.3, 5.0});
+  EXPECT_DOUBLE_EQ(fresh.update(0.00, 0.03), 1.0);
+  EXPECT_DOUBLE_EQ(fresh.update(0.01, 0.11), 0.0);  // older than 0.1 s: stale, brake
+  EXPECT_TRUE(fresh.stale());
+  EXPECT_DOUBLE_EQ(fresh.update(1.01, 1.11), 0.0);
+  EXPECT_NEAR(fresh.stale_for(), 1.0, 1e-12);
+  // Hysteresis: back below the timeout but above half of it is still stale.
+  EXPECT_DOUBLE_EQ(fresh.update(1.02, 0.08), 0.0);
+  EXPECT_TRUE(fresh.stale());
+  // At most half: fresh again; the command starts from 0 and ramps to 1 over 0.3 s.
+  EXPECT_DOUBLE_EQ(fresh.update(1.03, 0.04), 0.0);
+  EXPECT_FALSE(fresh.stale());
+  EXPECT_DOUBLE_EQ(fresh.stale_for(), 0.0);
+  EXPECT_NEAR(fresh.update(1.18, 0.03), 0.5, 1e-9);
+  EXPECT_NEAR(fresh.update(1.33, 0.03), 1.0, 1e-9);
+  EXPECT_DOUBLE_EQ(fresh.update(1.40, 0.09), 1.0);  // fresh: below the timeout is enough again
+}
+
+TEST(PoseFreshness, StaleDuringTheRampBrakesAgain)
+{
+  PoseFreshness fresh(FreshnessLimits{0.1, 0.3, 5.0});
+  fresh.update(0.0, 0.2);
+  fresh.update(0.5, 0.0);
+  EXPECT_NEAR(fresh.update(0.6, 0.0), 1.0 / 3.0, 1e-9);
+  EXPECT_DOUBLE_EQ(fresh.update(0.7, 0.15), 0.0);
+  EXPECT_TRUE(fresh.stale());
+  fresh.update(0.8, 0.0);
+  EXPECT_NEAR(fresh.update(0.9, 0.0), 1.0 / 3.0, 1e-9);  // the ramp starts again
+}
+
+TEST(PoseFreshness, LostAfterStaleForTheLostTimeoutWithoutABreak)
+{
+  PoseFreshness fresh(FreshnessLimits{0.1, 0.3, 2.0});
+  fresh.update(0.0, 0.2);
+  fresh.update(1.99, 2.19);
+  EXPECT_FALSE(fresh.lost());
+  fresh.update(2.0, 2.2);
+  EXPECT_TRUE(fresh.lost());
+  // A constant delay above the timeout (e.g. two clocks apart) is lost as well.
+  PoseFreshness delayed(FreshnessLimits{0.1, 0.3, 2.0});
+  for (int i = 0; i <= 210; ++i)
+  {
+    delayed.update(0.01 * i, 0.25);
+  }
+  EXPECT_TRUE(delayed.lost());
+}
+
+TEST(PoseFreshness, ZeroTimeoutIsOffAndZeroResumeIsAtOnce)
+{
+  PoseFreshness off(FreshnessLimits{0.0, 0.3, 5.0});
+  EXPECT_DOUBLE_EQ(off.update(0.0, 3.0), 1.0);
+  EXPECT_FALSE(off.stale());
+  PoseFreshness at_once(FreshnessLimits{0.1, 0.0, 5.0});
+  at_once.update(0.0, 0.2);
+  EXPECT_DOUBLE_EQ(at_once.update(0.01, 0.0), 1.0);
+}
+
+TEST(PoseFreshness, RejectsInvalidLimits)
+{
+  EXPECT_THROW(PoseFreshness(FreshnessLimits{-0.1, 0.3, 5.0}), std::invalid_argument);
+  EXPECT_THROW(PoseFreshness(FreshnessLimits{0.1, -0.3, 5.0}), std::invalid_argument);
+  EXPECT_THROW(PoseFreshness(FreshnessLimits{0.1, 0.3, 0.1}), std::invalid_argument);
+}
+
 }  // namespace fer_moveit

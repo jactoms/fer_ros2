@@ -280,4 +280,64 @@ void StallDetector::reset()
   measured_ = 0.0;
 }
 
+void FreshnessLimits::validate() const
+{
+  if (!(timeout >= 0.0) || !(resume >= 0.0) || !(lost > timeout))
+  {
+    throw std::invalid_argument(
+      "pose freshness timeout and resume must be >= 0 and lost > timeout");
+  }
+}
+
+double pose_age(double now, double stamp)
+{
+  if (stamp == 0.0)
+  {
+    return 0.0;
+  }
+  return std::max(0.0, now - stamp);
+}
+
+PoseFreshness::PoseFreshness(const FreshnessLimits & limits) : limits_(limits)
+{
+  limits_.validate();
+}
+
+double PoseFreshness::update(double t, double age)
+{
+  if (limits_.timeout <= 0.0)
+  {
+    return 1.0;
+  }
+  if (stale_since_)
+  {
+    if (age > 0.5 * limits_.timeout)
+    {
+      stale_for_ = t - *stale_since_;
+      return 0.0;
+    }
+    stale_since_.reset();
+    stale_for_ = 0.0;
+    fresh_since_ = t;
+  }
+  else if (age > limits_.timeout)
+  {
+    stale_since_ = t;
+    stale_for_ = 0.0;
+    fresh_since_.reset();
+    return 0.0;
+  }
+  if (!fresh_since_)
+  {
+    return 1.0;
+  }
+  const double ramp = t - *fresh_since_;
+  if (ramp >= limits_.resume)
+  {
+    fresh_since_.reset();
+    return 1.0;
+  }
+  return std::max(0.0, ramp / limits_.resume);
+}
+
 }  // namespace fer_moveit

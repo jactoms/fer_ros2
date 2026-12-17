@@ -197,7 +197,7 @@ MuJoCo.
 | Field | Meaning |
 |---|---|
 | `distance` | TCP to its goal position, m |
-| `status` | what the arm does now, one value (the first that holds, in this order): `STATUS_HALTED` (the Cartesian stream halted, e.g. at a singularity: the arm stands; `UNREACHABLE` after `follow_halt_timeout`), `STATUS_OUTSIDE_WORKSPACE` (goal outside the workspace: the TCP holds at the last goal inside and waits), `STATUS_TARGET_STALE` (no new target sample for longer than `follow_velocity_hold`: no more feed-forward; `NOT_FOUND` after `target_timeout`), `STATUS_BRAKING` (stop-safe cut the approach so the arm can still stop at the goal), `STATUS_TRACKING` (following) |
+| `status` | what the arm does now, one value (the first that holds, in this order): `STATUS_TCP_STALE` (the TCP pose from TF is older than `follow_tcp_timeout`: the arm brakes and holds, `distance` is to that old pose; `EXECUTION_FAILED` after `follow_tcp_lost_timeout`), `STATUS_HALTED` (the Cartesian stream halted, e.g. at a singularity: the arm stands; `UNREACHABLE` after `follow_halt_timeout`), `STATUS_OUTSIDE_WORKSPACE` (goal outside the workspace: the TCP holds at the last goal inside and waits), `STATUS_TARGET_STALE` (no new target sample for longer than `follow_velocity_hold`: no more feed-forward; `NOT_FOUND` after `target_timeout`), `STATUS_BRAKING` (stop-safe cut the approach so the arm can still stop at the goal), `STATUS_TRACKING` (following) |
 
 A lost target is not a status: the goal ends then (`NOT_FOUND`). A client that wants to know
 why the arm is not approaching reads `status`, not its own copy of the workspace.
@@ -216,7 +216,18 @@ why the arm is not approaching reads `status`, not its own copy of the workspace
    `follow_workspace_min/max` (away from the arm's singular regions) → the TCP holds the last
    goal that was inside ("goal outside the workspace, holding") and follows again once it is
    back inside.
-3. TCP velocity v = v_goal + `follow_gain` × (goal − TCP) (`core/follow_law`), capped at
+3. **TCP pose** from TF (`base` → `fer_hand_tcp`, published by `robot_state_publisher`), with its
+   age (now − its stamp; a static transform counts as current). A lookup returns the newest pose
+   the listener has, however old, without an error, and a lost DDS sample is resent only with the
+   next heartbeat (Fast DDS: 3 s): steering by such a pose drove the arm 12–30 cm past a hand in
+   MuJoCo. Older than `follow_tcp_timeout` (0.1 s): **the arm brakes** within the shaping limits
+   (the streamer's stop, as at the end of a goal) **and holds**, status `TCP_STALE`, logged; the
+   steps below are skipped. Fresh again once at most half of it (hysteresis: no stop-and-go at
+   the limit), then the command (step 4) is ramped back from 0 to full over `follow_tcp_resume`,
+   so the gap of the stale spell is not corrected at once. Old for `follow_tcp_lost_timeout`
+   without a break: `EXECUTION_FAILED`. The goal also starts only from a fresh pose. Each goal
+   logs at its end its largest TCP pose age and how often it was stale.
+4. TCP velocity v = v_goal + `follow_gain` × (goal − TCP) (`core/follow_law`), capped at
    `follow_max_speed` only if that is set (> 0; default no cap: the joint limits of the shaping
    profile limit the motion). With an approach acceleration a > 0 (`follow_approach_acceleration`,
    by default the profile's `approach_acceleration`) the correction is brake-aware: gain × d near the goal, √(2a(d − d0/2)) beyond d0 = a / gain², so the TCP
@@ -241,14 +252,14 @@ why the arm is not approaching reads `status`, not its own copy of the workspace
    (median 0.75 → 0.42 s), because the copied velocity pulled it the wrong way while the hand
    approached. Cost: an aborted reach (W1) runs 29–37 instead of 21–30 mm past its turning point.
    The demo launch of `fer_handover` switches it on; the server warns `NON-DEFAULT` when it is on.
-4. Servo: twist → joint step, with its collision check and singularity slow-down / stop
+5. Servo: twist → joint step, with its collision check and singularity slow-down / stop
    (`moveit_servo.lower_singularity_threshold`, `hard_stop_singularity_threshold`).
-5. **Posture term** (`follow_posture_gain` > 0): a null-space joint velocity
+6. **Posture term** (`follow_posture_gain` > 0): a null-space joint velocity
    −k·(I − J⁺J)·(q − `follow_posture_rest`) is added. It does not move the TCP. It holds the
    elbow of the 7-joint arm, which Servo leaves free: without it the elbow drifts a little with
    every cycle of a periodic hand motion until Servo slows down near a singularity (sine hand:
    after ~3 min). Not applied while Servo reports a halt.
-6. **Joint shaping** (`follow_shaping_profile`): Ruckig, velocity mode, all joints
+7. **Joint shaping** (`follow_shaping_profile`): Ruckig, velocity mode, all joints
    time-synchronised; the 10 ms command never exceeds `follow_shaping.<profile>` (velocity,
    acceleration, jerk per joint). `off` sends Servo's step unshaped (steps in acceleration,
    torque-rate spikes). **Joint-limit guard** (with shaping, `core/joint_limit_guard`): Ruckig
@@ -260,7 +271,7 @@ why the arm is not approaching reads `status`, not its own copy of the workspace
    already moving towards its bound with a longer stopping distance brakes at once. Far from the limits it does nothing. Logged while it acts
    ("joint-limit guard slows the joint command to … %"). Without it a fast hand could fold a
    joint past its limit, where Servo returns no valid state and MoveIt cannot plan home.
-7. Publish the trajectory (stamped on a fixed 10 ms grid); log each Servo status change
+8. Publish the trajectory (stamped on a fixed 10 ms grid); log each Servo status change
    ("follow: ...").
 
 **Outcomes** (on every end except a start failure the arm is braked to rest first, within the
@@ -273,7 +284,7 @@ shaping limits; if it does not come to rest within `rest_timeout`: `EXECUTION_FA
 | `UNSUPPORTED` | `hardware:=mock` (no effort controller, no streamer) |
 | `NOT_FOUND` | no message on `target_topic` within `target_timeout` at the start, its frame not in TF, or not updated for `target_timeout` |
 | `UNREACHABLE` | **halt watchdog:** Servo reports a halt (collision, singularity, joint bound) for `follow_halt_timeout`; **stall watchdog:** over `follow_stall_window`, the TCP moves along the commanded direction at less than `follow_stall_ratio` of the commanded speed for `follow_stall_timeout` (Servo can slow down towards a singularity without ever reporting a halt). Commands below `follow_stall_min_speed` are not judged |
-| `EXECUTION_FAILED` | Servo returned an invalid state; nobody listens on the controller topic (within 2 s); the arm did not come to rest |
+| `EXECUTION_FAILED` | Servo returned an invalid state; nobody listens on the controller topic (within 2 s); the TCP pose from TF stayed older than `follow_tcp_timeout` for `follow_tcp_lost_timeout` (also at the start); the arm did not come to rest |
 | `TIMEOUT` | no current joint state at the start |
 | `ROBOT_ERROR` | real robot in reflex or user stop |
 
@@ -354,9 +365,10 @@ Follow (`/motion/follow`):
 | `follow_feedback_period` | 0.1 s | feedback rate |
 | `follow_workspace_min`, `follow_workspace_max` | [0.25, −0.30, 0.25], [0.60, 0.30, 0.50] m | box in `base` the goal is kept in |
 | `follow_workspace_reach_center`, `follow_workspace_reach_radius` | [0, 0, 0.123] m, 0 | optional reach limit: the goal must also lie within the radius of the centre (0 = off). With the gripper down the reachable space is a dome; the wide box x 0.30–0.70, y ±0.35, z 0.22–0.65 m needs radius 0.77 |
-| `follow_feedforward_ahead_band`, `follow_feedforward_ahead_min_speed` | 0 (off), 0.05 m/s | feed-forward only behind the goal (step 3); 0.03 m tested |
+| `follow_feedforward_ahead_band`, `follow_feedforward_ahead_min_speed` | 0 (off), 0.05 m/s | feed-forward only behind the goal (step 4); 0.03 m tested |
 | `follow_halt_timeout` | 1.0 s | halt watchdog |
 | `follow_stall_window`, `follow_stall_min_speed`, `follow_stall_ratio`, `follow_stall_timeout` | 0.5 s, 0.03 m/s, 0.2, 1.5 s | stall watchdog |
+| `follow_tcp_timeout`, `follow_tcp_resume`, `follow_tcp_lost_timeout` | 0.1 s, 0.3 s, 5.0 s | old TCP pose (step 3): brake and hold above the timeout, fresh again at half of it, ramp back in over `resume`, end after `lost`; timeout 0 = off (the server warns `NON-DEFAULT`). In MuJoCo the pose was normally 27 ms old (99 %: 57 ms); measure again on the robot. On two machines the clocks must be synchronised |
 | `follow_shaping_profile` | `conservative` | profile name, or `off`; used on the real robot and whenever the next one does not apply |
 | `follow_shaping_profile_mujoco` | `max_sim90` | profile with `hardware:=mujoco`; '' = `follow_shaping_profile` there too |
 | `follow_shaping.<profile>.max_velocity`, `.max_acceleration`, `.max_jerk` | see the YAML | 7 values each, `fer_joint1..7` |
@@ -379,12 +391,12 @@ colcon test --packages-select fer_moveit
 colcon test-result --verbose
 ```
 
-`test_checks` covers the core; `test_follow_law` the follow law, the watchdogs and the
-posture term; `test_joint_limit_guard` the guard (scaling, braking, never past a bound with the
+`test_checks` covers the core; `test_follow_law` the follow law, the watchdogs, the
+TCP pose freshness and the posture term; `test_joint_limit_guard` the guard (scaling, braking, never past a bound with the
 real shaper over 10 000 random cycles); `test_joint_shaper` the Ruckig shaping (limits never exceeded, synchronised
 joints, braking); `test_contract` runs the server against fake `move_group`, world model and
 arm; `test_contract_follow` runs Follow against a fake streamer and TF (outcomes, workspace,
-watchdogs, feedforward, replacement); `move_group_test.launch.py` starts the real
+watchdogs, feedforward, replacement, an old TCP pose); `move_group_test.launch.py` starts the real
 `move_group` with this configuration and checks straight paths, `may_touch`, held objects,
 speed scaling, the closed-finger start state and the stop. Every test runs in its own DDS
 domain on localhost.

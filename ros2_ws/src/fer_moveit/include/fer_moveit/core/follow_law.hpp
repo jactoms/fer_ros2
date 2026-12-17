@@ -221,6 +221,55 @@ private:
   double measured_{0.0};
 };
 
+/// \brief Limits of PoseFreshness.
+struct FreshnessLimits
+{
+  double timeout{0.1};  ///< s, a pose older than this is stale; 0 = off (every pose is fresh)
+  double resume{0.3};   ///< s, the command is ramped back in over this after a stale spell
+  double lost{5.0};     ///< s, stale this long without a break = lost
+
+  /// \throw std::invalid_argument unless timeout and resume are >= 0 and lost > timeout.
+  void validate() const;
+};
+
+/// \brief Age (s) of a pose stamped \p stamp at time \p now: 0 for stamp 0 (a static transform,
+/// always current) and for a stamp ahead of now.
+double pose_age(double now, double stamp);
+
+/// \brief Whether the TCP pose the follow law steers by is recent enough, and how much of the
+/// command to send.
+///
+/// The TCP pose comes from TF, published by another node. A lookup of the latest transform
+/// returns the newest pose the listener has, however old, without an error: a lost DDS sample is
+/// resent only with the writer's next heartbeat (Fast DDS default: 3 s), and until then the pose
+/// stands still while the arm moves. A follow law on that pose keeps commanding the arm towards
+/// a goal it has already passed. Stale: age > timeout; the caller brakes and holds. Fresh again
+/// only once age <= timeout / 2 (hysteresis: an age that hovers about the limit does not switch
+/// between braking and moving every cycle); the command then ramps back from 0 to 1 over
+/// `resume`, so the arm does not correct the whole gap of the stale spell at once.
+class PoseFreshness
+{
+public:
+  /// \throw std::invalid_argument for invalid \p limits.
+  explicit PoseFreshness(const FreshnessLimits & limits);
+
+  /// \brief One cycle at time \p t (s) with a pose \p age seconds old.
+  /// \return the command weight: 0 while stale, then rising linearly to 1 over `resume`, else 1.
+  double update(double t, double age);
+
+  bool stale() const { return stale_since_.has_value(); }
+  /// \brief s the current stale spell has lasted at the last update (0 while fresh).
+  double stale_for() const { return stale_for_; }
+  /// \brief Stale for at least `lost` without a break.
+  bool lost() const { return stale() && stale_for_ >= limits_.lost; }
+
+private:
+  FreshnessLimits limits_;
+  std::optional<double> stale_since_;
+  std::optional<double> fresh_since_;  ///< end of the last stale spell, while still ramping
+  double stale_for_{0.0};
+};
+
 }  // namespace fer_moveit
 
 #endif  // FER_MOVEIT__CORE__FOLLOW_LAW_HPP_

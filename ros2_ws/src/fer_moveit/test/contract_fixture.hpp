@@ -74,6 +74,9 @@ protected:
       // motion after window + timeout = 1.3 s; every other Follow test ends well before that.
       {"follow_stall_window", 0.5},
       {"follow_stall_timeout", 0.8},
+      // A TCP pose older than 0.1 s for 0.6 s ends a Follow goal (the default 5 s is long for a
+      // test).
+      {"follow_tcp_lost_timeout", 0.6},
     });
     node_ = std::make_shared<rclcpp::Node>("fer_moveit_motion_server", options);
     fakes_ = std::make_shared<rclcpp::Node>("contract_fakes");
