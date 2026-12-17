@@ -45,6 +45,20 @@ again"). `measurement_timeout` must lie above the tracker's normal gaps (10 ms a
 ~20 ms measured) and below the estimator's own prediction timeout (robot_localization's
 `sensor_timeout`, 0.1 s), so that no prediction can pass.
 
+**Old gripper pose.** Both nodes read the gripper from TF (`base` → `fer_hand_tcp`). A lookup
+returns the newest pose the listener has, however old, without an error, and a lost DDS sample is
+resent only with the next heartbeat (Fast DDS: 3 s); each listener can be hit on its own. With the
+pose older than `gripper_timeout` (0.1 s, as Follow's `follow_tcp_timeout`; fresh again at half
+of it; 0 = off, and the node warns `NON-DEFAULT`; shared check `core/pose_age`):
+- `handover_target` publishes its last target again, still (velocity 0) and with the new hand
+  stamp, so Follow keeps its goal and holds there; the time counts in no stop or resume rule and
+  no blend or glide rate (`TargetProvider::skip()`). Otherwise the blend and a retreat's freeze
+  point would come from where the gripper was.
+- `handover_settled` counts no sample and publishes nothing, and its success streak starts again:
+  an old pose can show the gripper at the hand while it is elsewhere, and a release then would
+  drop the object.
+Both log each change ("gripper pose from TF is … s old", "fresh again").
+
 ## Hand estimator (robot_localization, `config/hand_estimator.yaml`)
 
 robot_localization's EKF in a constant-velocity setting:
@@ -201,11 +215,18 @@ the robot; `hardware:=mujoco` rehearses a stage in the simulation.
 `test_target_provider` (blend far / between / near, lead cap, hysteresis, blend rate, no stop on a
 reach or a short pull-back, retreat freezes where the gripper stops (with offset), leaving the
 workspace, resume and glide without a jump, staying stopped outside, orientation prediction,
-reset, the measurement-age check; v2: defaults keep v1, time-to-reach look-ahead and cap, speed
-and uncertainty gates, standoff, smoothing bounds a jump but not the hand's motion; retreat rules:
-crossings do not stop with `person`, withdraws do, resume uses the same reference).
+reset, skipped time counts in no rule, the measurement-age check; v2: defaults keep v1,
+time-to-reach look-ahead and cap, speed and uncertainty gates, standoff, smoothing bounds a jump but
+not the hand's motion; retreat rules: crossings do not stop with `person`, withdraws do, resume
+uses the same reference).
 `test_settled_detector` (settles after the hold once, too far / hand moving never settles, the
 offset turns with the hand, reset; one release per handover, re-arm when gripper and hand part,
-`rearm_distance` 0 stays latched, two handovers in a row with the detector). The estimator is
+`rearm_distance` 0 stays latched, two handovers in a row with the detector).
+`test_pose_age` (`core/pose_age`, the age check both nodes share: static and future stamps count
+as current, stale above the timeout and fresh again only at half of it, 0 = off).
+`gripper_age_nodes_test.launch.py` runs both executables against a gtest binary that publishes the
+hand and the gripper's TF and stalls it: a fresh pose releases after the hold; a stall within the
+hold gives no release, and fresh again needs a full hold; the target holds still while the pose
+is old, even with the hand moving, and follows the hand again once it is fresh. The estimator is
 robot_localization's own, tested upstream; the handover runs in the simulation check it together
 with the rest.

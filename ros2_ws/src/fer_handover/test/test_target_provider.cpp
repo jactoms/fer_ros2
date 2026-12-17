@@ -325,6 +325,25 @@ TEST(TargetProvider, TheOrientationIsNeverPredicted)
   EXPECT_NEAR(t.orientation.angularDistance(h.orientation), 0.0, 1e-9);
 }
 
+TEST(TargetProvider, SkippedTimeCountsInNoRule)
+{
+  // Away from the base at 0.3 m/s for 0.05 s, half of retreat_hold; then 2 s skipped (no usable
+  // gripper pose). The next sample continues the streak at 0.055 s: still tracking. Without the
+  // skip the 2 s gap would count as retreating and stop at once.
+  TargetProvider provider{TargetSettings{}};
+  TargetProvider unskipped{TargetSettings{}};
+  const Eigen::Vector3d gripper{0.40, 0.0, 0.50};
+  for (auto * p : {&provider, &unskipped})
+  {
+    ASSERT_EQ(
+      run(*p, 0.0, 0.05, {0.40, 0.0, 0.35}, {0.3, 0, 0}, gripper).mode, TargetMode::TRACKING);
+  }
+  provider.skip(2.0);
+  const HandState later = hand_at(2.005, {0.415, 0.0, 0.35}, {0.3, 0.0, 0.0});
+  EXPECT_EQ(provider.update(later, gripper, Eigen::Vector3d::Zero()).mode, TargetMode::TRACKING);
+  EXPECT_EQ(unskipped.update(later, gripper, Eigen::Vector3d::Zero()).mode, TargetMode::STOPPED);
+}
+
 TEST(TargetProvider, ResetStartsAfresh)
 {
   TargetProvider provider{TargetSettings{}};

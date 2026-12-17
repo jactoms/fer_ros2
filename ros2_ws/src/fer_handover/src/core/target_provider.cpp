@@ -82,6 +82,14 @@ void TargetProvider::reset()
   smooth_started_ = false;
 }
 
+void TargetProvider::skip(double t)
+{
+  if (started_ && t > last_t_)
+  {
+    last_t_ = t;
+  }
+}
+
 bool TargetProvider::inside(const Eigen::Vector3d & p, double margin) const
 {
   return (p.array() >= settings_.workspace_min.array() - margin).all() &&

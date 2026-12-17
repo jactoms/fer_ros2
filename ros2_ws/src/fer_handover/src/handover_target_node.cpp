@@ -24,6 +24,10 @@
 // while the newest raw measurement is more than measurement_timeout older than the hand sample:
 // an estimator that keeps predicting after the tracker stops (robot_localization) would otherwise
 // keep the target fresh, and Follow would never see a lost hand. Mode changes are logged.
+// An old gripper pose (TF older than gripper_timeout: a lost TF sample is resent only with the
+// next DDS heartbeat, and the lookup returns the old pose meanwhile) steers neither the blend nor
+// a freeze point: the last target is published again, still and with the new stamp, and the
+// time counts in no rule (TargetProvider::skip()) until the pose is at most half of it old.
 
 #include <chrono>
 #include <cmath>
@@ -33,6 +37,7 @@
 #include <string>
 #include <vector>
 
+#include "fer_handover/core/pose_age.hpp"
 #include "fer_handover/core/target_provider.hpp"
 #include "geometry_msgs/msg/pose_with_covariance_stamped.hpp"
 #include "geometry_msgs/msg/transform_stamped.hpp"
@@ -123,6 +128,14 @@ public:
     }
     const auto odometry_topic =
       declare_parameter("odometry_topic", std::string("/hand_estimator/odometry"));
+    gripper_check_ = PoseAgeCheck(declare_parameter("gripper_timeout", 0.1));
+    if (!gripper_check_.enabled())
+    {
+      RCLCPP_WARN(
+        get_logger(),
+        "NON-DEFAULT handover_target: gripper_timeout 0, the age check of the gripper pose is "
+        "OFF: an old pose from TF steers the blend and the stop rules");
+    }
     measurement_topic_ = declare_parameter("measurement_topic", std::string(""));
     measurement_timeout_ = declare_parameter("measurement_timeout", 0.08);
     if (!(measurement_timeout_ > 0.0))
@@ -298,8 +311,9 @@ private:
       });
   }
 
-  /// Gripper position and velocity from TF; false while it is not available.
-  bool gripper(Eigen::Vector3d & position, Eigen::Vector3d & velocity)
+  /// Gripper position and velocity from TF, and the pose's age in s (0 for a static
+  /// transform); false while it is not available.
+  bool gripper(Eigen::Vector3d & position, Eigen::Vector3d & velocity, double & age)
   {
     geometry_msgs::msg::TransformStamped tr;
     try
@@ -313,6 +327,7 @@ private:
       return false;
     }
     const double t = rclcpp::Time(tr.header.stamp).seconds();
+    age = pose_age(now().seconds(), t);
     const Eigen::Vector3d p(
       tr.transform.translation.x, tr.transform.translation.y, tr.transform.translation.z);
     if (gripper_t_ && t > *gripper_t_)
@@ -365,8 +380,30 @@ private:
       }
     }
     Eigen::Vector3d g, gv;
-    if (!gripper(g, gv))
+    double gripper_age = 0.0;
+    if (!gripper(g, gv, gripper_age))
     {
+      return;
+    }
+    const bool stale = gripper_check_.update(gripper_age);
+    if (gripper_check_.changed() && stale)
+    {
+      RCLCPP_WARN(
+        get_logger(),
+        "handover_target: gripper pose from TF is %.3f s old (limit %.3f s): the target holds "
+        "until it is fresh again",
+        gripper_age, gripper_check_.timeout());
+    }
+    else if (gripper_check_.changed())
+    {
+      RCLCPP_INFO(
+        get_logger(), "handover_target: gripper pose fresh again (%.3f s old)", gripper_age);
+    }
+    if (stale)
+    {
+      last_t_ = t;
+      provider_->skip(t);
+      hold(in.header.stamp);
       return;
     }
     last_t_ = t;
@@ -441,6 +478,7 @@ private:
     odometry.twist.twist.angular.y = wt.y();
     odometry.twist.twist.angular.z = wt.z();
     odometry_pub_->publish(odometry);
+    last_odometry_ = odometry;
 
     geometry_msgs::msg::TransformStamped out;
     out.header.stamp = in.header.stamp;
@@ -470,6 +508,28 @@ private:
     state_pub_->publish(state);
   }
 
+  /// Publish the last target again, still, stamped \p stamp (nothing before the first one).
+  void hold(const builtin_interfaces::msg::Time & stamp)
+  {
+    target_v_.setZero();
+    if (!last_odometry_)
+    {
+      return;
+    }
+    nav_msgs::msg::Odometry odometry = *last_odometry_;
+    odometry.header.stamp = stamp;
+    odometry.twist.twist = geometry_msgs::msg::Twist();
+    odometry_pub_->publish(odometry);
+    geometry_msgs::msg::TransformStamped out;
+    out.header = odometry.header;
+    out.child_frame_id = odometry.child_frame_id;
+    out.transform.translation.x = odometry.pose.pose.position.x;
+    out.transform.translation.y = odometry.pose.pose.position.y;
+    out.transform.translation.z = odometry.pose.pose.position.z;
+    out.transform.rotation = odometry.pose.pose.orientation;
+    broadcaster_.sendTransform(out);
+  }
+
   std::string reference_, gripper_frame_, output_;
   double gripper_time_constant_;
   double target_time_constant_;
@@ -495,6 +555,8 @@ private:
   std::optional<double> target_t_;
   Eigen::Vector3d target_p_{Eigen::Vector3d::Zero()};
   Eigen::Vector3d target_v_{Eigen::Vector3d::Zero()};
+  PoseAgeCheck gripper_check_{0.0};
+  std::optional<nav_msgs::msg::Odometry> last_odometry_;
   std::optional<double> gripper_t_;
   Eigen::Vector3d gripper_p_{Eigen::Vector3d::Zero()};
   Eigen::Vector3d gripper_v_{Eigen::Vector3d::Zero()};

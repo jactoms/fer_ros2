@@ -68,6 +68,10 @@ handover_target:
   ros__parameters:
     reference_frame: base
     gripper_frame: fer_hand_tcp
+    # Gripper pose from TF older than this (a lost TF sample is resent only with the next DDS
+    # heartbeat): the last target is published again, still, and the time counts in no stop or
+    # resume rule; fresh again at half of it. As Follow's follow_tcp_timeout. 0 = off.
+    gripper_timeout: 0.1           # s
     output_frame: handover_target  # child frame of ~/odometry (what Follow follows), TF for RViz
     odometry_topic: /hand_estimator/odometry
     # Lost hand: no target while the newest raw measurement on measurement_topic is more than
@@ -133,6 +137,10 @@ handover_settled:
     # not to Follow's target (frozen during a withdraw).
     reference_frame: base
     gripper_frame: fer_hand_tcp
+    # Gripper pose from TF older than this: it could show the gripper at the hand while it is
+    # elsewhere (a false success, the object dropped). No sample counts, the streak starts again
+    # once the pose is at most half of it old. As Follow's follow_tcp_timeout. 0 = off.
+    gripper_timeout: 0.1           # s
     odometry_topic: /hand_estimator/odometry
     offset: [0.0, 0.0, 0.0]        # m, the Follow goal's offset
     max_distance: 0.010            # m

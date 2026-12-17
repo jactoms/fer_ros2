@@ -21,11 +21,13 @@ find_package(std_srvs REQUIRED)
 find_package(tf2 REQUIRED)
 find_package(tf2_ros REQUIRED)
 
-# Core: no ROS, Eigen only (target provider, success detector). The hand estimator is
-# robot_localization's EKF (config/hand_estimator.yaml, launch/hand_estimator.launch.py).
+# Core: no ROS, Eigen only (target provider, success detector, age check of the gripper pose).
+# The hand estimator is robot_localization's EKF (config/hand_estimator.yaml,
+# launch/hand_estimator.launch.py).
 add_library(handover_core STATIC
   src/core/target_provider.cpp
   src/core/settled_detector.cpp
+  src/core/pose_age.cpp
 )
 set_target_properties(handover_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(handover_core PUBLIC
@@ -59,6 +61,16 @@ if(BUILD_TESTING)
   target_link_libraries(test_target_provider handover_core)
   ament_add_gtest(test_settled_detector test/test_settled_detector.cpp)
   target_link_libraries(test_settled_detector handover_core)
+  ament_add_gtest(test_pose_age test/test_pose_age.cpp)
+  target_link_libraries(test_pose_age handover_core)
+
+  # Both nodes against an old gripper pose: the real executables, driven by a gtest binary.
+  find_package(launch_testing_ament_cmake REQUIRED)
+  ament_add_gtest_executable(test_gripper_age_nodes test/test_gripper_age_nodes.cpp)
+  ament_target_dependencies(test_gripper_age_nodes ${node_dependencies} std_srvs)
+  add_launch_test(test/gripper_age_nodes_test.launch.py
+    TIMEOUT 120
+    ARGS "test_binary:=$<TARGET_FILE:test_gripper_age_nodes>")
 endif()
 
 ament_export_dependencies(eigen3_cmake_module Eigen3)

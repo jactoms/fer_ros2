@@ -12,6 +12,10 @@
 // At most one release per handover: after a release the node re-arms by itself once the gripper is
 // more than rearm_distance from the hand's goal point (core ReleaseLatch), so consecutive handovers
 // need no reset. ~/reset (std_srvs/Trigger) re-arms at once; rearm_distance 0 = only ~/reset.
+// An old gripper pose (TF older than gripper_timeout: a lost TF sample is resent only with the
+// next DDS heartbeat, and the lookup returns the old pose meanwhile) could show the gripper at the
+// hand while it is elsewhere: no sample counts then, nothing is published, and the success streak
+// starts again (a full `hold` on fresh poses) once the pose is at most half of it old.
 
 #include <memory>
 #include <optional>
@@ -19,6 +23,7 @@
 #include <string>
 #include <vector>
 
+#include "fer_handover/core/pose_age.hpp"
 #include "fer_handover/core/settled_detector.hpp"
 #include "nav_msgs/msg/odometry.hpp"
 #include "rclcpp/rclcpp.hpp"
@@ -41,6 +46,7 @@ public:
     gripper_frame_(declare_parameter("gripper_frame", std::string("fer_hand_tcp"))),
     detector_(read_settings()),
     latch_(declare_parameter("rearm_distance", 0.10)),
+    gripper_check_(declare_parameter("gripper_timeout", 0.1)),
     tf_buffer_(get_clock()),
     tf_listener_(tf_buffer_)
   {
@@ -50,6 +56,13 @@ public:
       throw std::invalid_argument("handover_settled: release_source must be auto or manual");
     }
     auto_release_ = source == "auto";
+    if (!gripper_check_.enabled())
+    {
+      RCLCPP_WARN(
+        get_logger(),
+        "NON-DEFAULT handover_settled: gripper_timeout 0, the age check of the gripper pose is "
+        "OFF: an old pose from TF can count as success and send the release signal");
+    }
     const auto pose_topic =
       declare_parameter("odometry_topic", std::string("/hand_estimator/odometry"));
     const auto release_topic = declare_parameter("release_topic", std::string("/handover/release"));
@@ -111,6 +124,25 @@ private:
     {
       return;
     }
+    const double age = pose_age(now().seconds(), rclcpp::Time(tr.header.stamp).seconds());
+    const bool stale = gripper_check_.update(age);
+    if (gripper_check_.changed() && stale)
+    {
+      RCLCPP_WARN(
+        get_logger(),
+        "handover_settled: gripper pose from TF is %.3f s old (limit %.3f s): no success until it "
+        "is fresh again",
+        age, gripper_check_.timeout());
+    }
+    else if (gripper_check_.changed())
+    {
+      RCLCPP_INFO(get_logger(), "handover_settled: gripper pose fresh again (%.3f s old)", age);
+    }
+    if (stale)
+    {
+      detector_.reset();
+      return;
+    }
     const double t = rclcpp::Time(msg.header.stamp).seconds();
     const auto & p = msg.pose.pose.position;
     const auto & o = msg.pose.pose.orientation;
@@ -149,6 +181,7 @@ private:
   std::string reference_, gripper_frame_;
   SettledDetector detector_;
   ReleaseLatch latch_;
+  PoseAgeCheck gripper_check_;
   tf2_ros::Buffer tf_buffer_;
   tf2_ros::TransformListener tf_listener_;
   bool auto_release_{true};

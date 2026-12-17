@@ -182,6 +182,11 @@ public:
   /// \brief Forget everything (next update starts TRACKING, weight from the distance).
   void reset();
 
+  /// \brief Let the time up to \p t pass without counting it: no rule streak, blend, glide or
+  /// smoothing advances over it (e.g. while the gripper pose is too old to use). The next update
+  /// continues as if it directly followed the last one; the state is kept.
+  void skip(double t);
+
   const TargetSettings & settings() const { return settings_; }
 
 private:
