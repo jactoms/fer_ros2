@@ -29,7 +29,8 @@ git clone git@github.com:GKnerd/fer_ros2.git && cd fer_ros2
 ```
 
 One Dockerfile (`docker/Dockerfile`) serves both architectures. The image tag is
-`fer_ros2/ros:jazzy_<arch>` (`x86_64` or `aarch64`).
+`<folder>/ros:jazzy_<arch>` (`x86_64` or `aarch64`), `<folder>` being the checkout's folder name in
+lower case: `fer_ros2/ros:jazzy_<arch>` after the clone above.
 
 - libfranka 0.9.2 and the external ROS packages (`franka_description`, `BehaviorTree.ROS2`,
   and for MuJoCo `mujoco_vendor`, `mujoco_ros2_control`) are cloned at pinned versions into

@@ -24,33 +24,18 @@ uid=$(eval "id -u")
 gid=$(eval "id -g")
 
 # ANSI escape codes
-RED_BOLD="\033[1;31m"
 YELLOW_BOLD="\033[1;33m"
-GREEN_BOLD="\033[1;32m"
 RESET="\033[0m"
 
-PACKAGE_NAME="fer_ros2_tom_jacob"
+# The checkout this script is in. Its folder name (lower case, as Docker requires) names the
+# image and the container, so checkouts in different folders do not share them.
+PACKAGE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || exit 1
+PACKAGE_NAME="$(basename "$PACKAGE_ROOT")"
+PACKAGE_NAME="${PACKAGE_NAME,,}"
 CONTAINER_USER="fer_ros2"
 IMAGE="$PACKAGE_NAME/ros:jazzy_$(uname -m)"
 
-# Set Package root
-if [[ "$(pwd)" == *"/$PACKAGE_NAME/"* ]]; then
-    # Case A: Inside a subdirectory
-    echo -e "${YELLOW_BOLD}Inside subdirectory. Navigating to root...${RESET}"
-    # Strip everything after the package name to find the root
-    _cwd="$(pwd)"
-    PACKAGE_ROOT="${_cwd%%/$PACKAGE_NAME/*}/$PACKAGE_NAME"
-    cd "$PACKAGE_ROOT" || exit 1
-elif [[ "$(pwd)" == *"/$PACKAGE_NAME" ]]; then
-    # Case B: Already at the root
-    echo -e "${GREEN_BOLD}Already at package root.${RESET}"
-    PACKAGE_ROOT="$(pwd)"
-else
-    # Case C: Not in the package at all
-    echo -e "${RED_BOLD}Error: You are not inside the directory '$PACKAGE_NAME'.${RESET}"
-    echo "Current path: $(pwd)"
-    exit 1
-fi
+cd "$PACKAGE_ROOT" || exit 1
 
 # Check if DISPLAY is set
 if [ "$DISPLAY" ]; then
