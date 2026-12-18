@@ -213,6 +213,7 @@ def launch_setup(context, robot_args):
         direction = _numbers('person_direction', get('person_direction'), (2, 3))
         direction = [float(v) for v in (direction + [0.0])[:3]]
         offset = [0.0, 0.0, setup['offset_z']]
+        turns = setup['orientation_mode'] == 'full'  # Follow HOLD does not turn the offset
         changes = {
             'retreat_reference': (get('retreat_reference'), target.get('retreat_reference')),
             'person_direction': (direction, [float(v) for v in target.get('person_direction')]),
@@ -232,13 +233,13 @@ def launch_setup(context, robot_args):
                  remappings=[('odometry/filtered', '/hand_estimator/odometry')]),
             Node(package='fer_handover', executable='handover_target', name='handover_target',
                  output='both', arguments=log,
-                 parameters=[params_file, {'offset': offset,
+                 parameters=[params_file, {'offset': offset, 'offset_turns': turns,
                                            'retreat_reference': get('retreat_reference'),
                                            'person_direction': direction,
                                            'measurement_topic': get('tracker_topic')}, clock]),
             Node(package='fer_handover', executable='handover_settled', name='handover_settled',
                  output='both', arguments=log,
-                 parameters=[params_file, {'offset': offset,
+                 parameters=[params_file, {'offset': offset, 'offset_turns': turns,
                                            'release_source': get('release_source')},
                              clock]),
         ]
@@ -274,7 +275,9 @@ def generate_launch_description() -> LaunchDescription:
         DeclareLaunchArgument('home_speed_scaling', default_value='0.1',
                               description='MoveToJoints speed_scaling in the printed home goal.'),
         DeclareLaunchArgument('orientation_mode', default_value='hold', choices=['hold', 'full'],
-                              description='Follow orientation mode in the printed goal.'),
+                              description='Follow orientation mode in the printed goal; also how '
+                                          'the target and the success detector take the '
+                                          'offset. Send Follow in this mode.'),
         DeclareLaunchArgument('offset_z', default_value='0.10',
                               description='Gripper above the hand, m (Follow goal offset; also '
                                           'the target and the success detector).'),

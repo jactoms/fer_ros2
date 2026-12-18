@@ -126,6 +126,44 @@ TEST(SettledDetector, TheOffsetTurnsWithTheHand)
   EXPECT_TRUE(any);
 }
 
+TEST(SettledDetector, TheOffsetDoesNotTurnForHold)
+{
+  // The same turned hand with Follow's HOLD: the gripper stays 10 cm above it.
+  SettledSettings s = settings();
+  s.offset_turns = false;
+  SettledDetector hold(s), full(settings());
+  const Eigen::Vector3d hand(0.45, 0.0, 0.31), above = hand + Eigen::Vector3d(0, 0, 0.1);
+  const Eigen::Quaterniond q(Eigen::AngleAxisd(M_PI / 2, Eigen::Vector3d::UnitX()));
+  bool settled = false, wrong = false;
+  for (int k = 0; k * DT < 1.0; ++k)
+  {
+    settled = settled || hold.update(k * DT, hand, q, above).settled;
+    wrong = wrong || full.update(k * DT, hand, q, above).settled;
+  }
+  EXPECT_TRUE(settled);
+  EXPECT_FALSE(wrong);
+}
+
+TEST(SettledDetector, SetOffsetStartsAgainWithTheNewOffset)
+{
+  SettledDetector d(settings());
+  const Eigen::Vector3d hand(0.45, 0.0, 0.31), on = hand + Eigen::Vector3d(0, 0, 0.08);
+  const auto settles = [&](double t0)
+  {
+    bool any = false;
+    for (int k = 0; k * DT < 1.0; ++k)
+    {
+      any = any || d.update(t0 + k * DT, hand, Eigen::Quaterniond::Identity(), on).settled;
+    }
+    return any;
+  };
+  EXPECT_FALSE(settles(0.0));  // 2 cm below the 10 cm offset
+  EXPECT_THROW(d.set_offset({0.0, 0.0, NAN}, true), std::invalid_argument);
+  d.set_offset({0.0, 0.0, 0.08}, true);
+  EXPECT_FALSE(d.update(2.0, hand, Eigen::Quaterniond::Identity(), on).settled);  // a full hold
+  EXPECT_TRUE(settles(2.01));
+}
+
 TEST(SettledDetector, ResetStartsAgain)
 {
   SettledDetector d(settings());

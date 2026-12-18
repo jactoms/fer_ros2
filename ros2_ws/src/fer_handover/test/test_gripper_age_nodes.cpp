@@ -2,7 +2,8 @@
 // gripper_age_nodes_test.launch.py) against an old gripper pose from TF. This binary publishes the
 // hand (/hand_estimator/odometry, 100 Hz) and the gripper (TF base -> fer_hand_tcp), fresh or
 // stalled (nothing sent: the listeners keep the last pose, which ages as after a lost /tf sample),
-// and stands in for the motion server whose workspace parameters handover_target reads.
+// and stands in for the motion server whose workspace parameters handover_target reads. It also
+// sets handover_settled's offset while it runs.
 
 #include <gtest/gtest.h>
 
@@ -15,6 +16,7 @@
 
 #include "geometry_msgs/msg/transform_stamped.hpp"
 #include "nav_msgs/msg/odometry.hpp"
+#include "rclcpp/parameter_client.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "std_msgs/msg/header.hpp"
 #include "std_srvs/srv/trigger.hpp"
@@ -81,6 +83,8 @@ public:
           {now().seconds(), {p.x, p.y, p.z}, std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z)});
       });
     reset_client_ = create_client<std_srvs::srv::Trigger>("/handover_settled/reset");
+    settled_parameters_ =
+      std::make_shared<rclcpp::AsyncParametersClient>(this, "/handover_settled");
     timer_ = create_wall_timer(10ms, [this] { tick(); });
   }
 
@@ -118,6 +122,14 @@ public:
     auto future =
       reset_client_->async_send_request(std::make_shared<std_srvs::srv::Trigger::Request>());
     return future.wait_for(5s) == std::future_status::ready && future.get()->success;
+  }
+
+  /// Set handover_settled's offset; true if it took it.
+  bool set_settled_offset(const std::vector<double> & offset)
+  {
+    auto future =
+      settled_parameters_->set_parameters_atomically({rclcpp::Parameter("offset", offset)});
+    return future.wait_for(5s) == std::future_status::ready && future.get().successful;
   }
 
   static constexpr Point kHand{0.5, 0.0, 0.3};
@@ -168,6 +180,7 @@ private:
   rclcpp::Subscription<std_msgs::msg::Header>::SharedPtr release_sub_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr target_sub_;
   rclcpp::Client<std_srvs::srv::Trigger>::SharedPtr reset_client_;
+  std::shared_ptr<rclcpp::AsyncParametersClient> settled_parameters_;
   rclcpp::TimerBase::SharedPtr timer_;
 };
 
@@ -267,6 +280,21 @@ TEST_F(GripperAgeNodes, TargetHoldsStillWhileThePoseIsOldThenFollowsTheHandAgain
   }
   ASSERT_FALSE(after.empty());
   EXPECT_LT(distance(after.back().position, moved), 5e-3) << "the target did not follow again";
+}
+
+TEST_F(GripperAgeNodes, ANewOffsetCountsFromTheNextSampleAndAWrongOneIsRefused)
+{
+  EXPECT_FALSE(driver->set_settled_offset({0.0, 0.1}));
+  // The gripper is at the hand: with a 10 cm offset that is no success.
+  ASSERT_TRUE(driver->set_settled_offset({0.0, 0.0, 0.1}));
+  ASSERT_TRUE(driver->reset_settled());
+  std::this_thread::sleep_for(100ms);
+  const double wrong_offset = driver->now().seconds();
+  std::this_thread::sleep_for(1000ms);
+  EXPECT_EQ(count_after(driver->releases(), wrong_offset), 0u);
+  ASSERT_TRUE(driver->set_settled_offset({0.0, 0.0, 0.0}));
+  std::this_thread::sleep_for(1200ms);
+  EXPECT_EQ(count_after(driver->releases(), wrong_offset), 1u);
 }
 
 }  // namespace

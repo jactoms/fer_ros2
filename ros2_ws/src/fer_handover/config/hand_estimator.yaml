@@ -84,7 +84,12 @@ handover_target:
     # Follow's workspace (box, reach limit) is read from this node's follow_workspace_* parameters.
     workspace_from: /fer_moveit_motion_server
     # Offset of the goal point in the target frame: the same as the Follow goal's offset.
+    # offset_turns: true = it turns with the hand, as in Follow's FULL; false = it keeps its
+    # direction in reference_frame, as in Follow's HOLD (which keeps the direction of the goal's
+    # start: the same for a hand that starts in reference_frame's orientation). Both may be set
+    # while the node runs, between Follow goals; the rules then start again.
     offset: [0.0, 0.0, 0.0]        # m
+    offset_turns: true
     # Distance blend, d = gripper -> goal point: beyond `far` the predicted hand,
     # below `near` the hand (held until d > far again), linear between; the weight changes at
     # most blend_rate per s.
@@ -143,6 +148,7 @@ handover_settled:
     gripper_timeout: 0.1           # s
     odometry_topic: /hand_estimator/odometry
     offset: [0.0, 0.0, 0.0]        # m, the Follow goal's offset
+    offset_turns: true             # as handover_target's: true = Follow FULL, false = HOLD
     max_distance: 0.010            # m
     max_motion: 0.015              # m
     hold: 0.30                     # s

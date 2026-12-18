@@ -47,6 +47,9 @@ struct TargetSettings
   double resume_rate{2.0};   ///< 1/s, the stop target glides back to the live target at this
   /// Offset of the goal point in the target frame: the same as the Follow goal's offset.
   Eigen::Vector3d offset{0.0, 0.0, 0.0};
+  /// Whether the offset turns with the hand, as in Follow's FULL. false: it keeps its direction in
+  /// the reference frame, as in Follow's HOLD for a hand that starts in that frame's orientation.
+  bool offset_turns{true};
 
   // Anticipation v2. Every default keeps v1's behaviour.
   /// Look-ahead from the time the arm needs to reach the goal point, instead of `horizon`:
@@ -187,11 +190,17 @@ public:
   /// continues as if it directly followed the last one; the state is kept.
   void skip(double t);
 
+  /// \brief Another Follow goal's offset (see TargetSettings); forgets everything (reset()).
+  /// \throws std::invalid_argument if \p offset is not finite; nothing changes then.
+  void set_offset(const Eigen::Vector3d & offset, bool turns);
+
   const TargetSettings & settings() const { return settings_; }
 
 private:
   /// \p p inside the workspace box grown by \p margin on every side.
   bool inside(const Eigen::Vector3d & p, double margin) const;
+  /// Hand -> goal point in the reference frame, for a hand turned by \p orientation.
+  Eigen::Vector3d goal_offset(const Eigen::Quaterniond & orientation) const;
 
   TargetSettings settings_;
   bool started_{false};

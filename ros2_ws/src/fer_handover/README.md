@@ -82,7 +82,9 @@ robot_localization's EKF in a constant-velocity setting:
 
 ## Handover target (`core/target_provider`, anticipation v1)
 
-All rules work on the goal point g = hand + R·`offset` (set `offset` to the Follow goal's offset)
+All rules work on the goal point g = hand + R·`offset` (set `offset` to the Follow goal's offset;
+R: the hand's orientation, or the identity with `offset_turns: false`, see *Offset and orientation
+mode*)
 and d = |g − gripper|.
 
 - **Distance blend**: target = hand + w·lead, lead = v·`horizon` capped at
@@ -106,6 +108,16 @@ and d = |g − gripper|.
   one), so nothing moves; a hand that comes back is followed without delay, and a later Follow
   goal never aims at a stale frozen pose. The stop rules apply only inside the box, which is
   Follow's own (`follow_workspace_*`, read from the motion server).
+
+## Offset and orientation mode (`offset`, `offset_turns`)
+
+`handover_target` and `handover_settled` must place the goal point where Follow does. Follow's
+`FULL` turns the offset with the hand (`offset_turns: true`, the default); `HOLD` keeps the
+direction it had at the goal's start (`offset_turns: false`: the direction in `reference_frame`, so
+the hand must start in about that frame's orientation, as the simulated hand does). With the wrong
+value and a hand turned by 36°, a 10 cm offset is 6 cm off: no success, and a retreat freezes the
+target 6 cm beside the gripper. `handover_robot.launch.py` sets it from `orientation_mode`. Both
+parameters may be set while the nodes run, between Follow goals; the rules then start again.
 
 ## Retreat rules (`retreat_reference`)
 
@@ -214,19 +226,22 @@ the robot; `hardware:=mujoco` rehearses a stage in the simulation.
 
 `test_target_provider` (blend far / between / near, lead cap, hysteresis, blend rate, no stop on a
 reach or a short pull-back, retreat freezes where the gripper stops (with offset), leaving the
-workspace, resume and glide without a jump, staying stopped outside, orientation prediction,
+workspace, resume and glide without a jump, staying stopped outside, orientation prediction, an
+offset that does not turn with the hand (Follow HOLD), a new offset while it runs,
 reset, skipped time counts in no rule, the measurement-age check; v2: defaults keep v1,
 time-to-reach look-ahead and cap, speed and uncertainty gates, standoff, smoothing bounds a jump but
 not the hand's motion; retreat rules: crossings do not stop with `person`, withdraws do, resume
 uses the same reference).
 `test_settled_detector` (settles after the hold once, too far / hand moving never settles, the
-offset turns with the hand, reset; one release per handover, re-arm when gripper and hand part,
+offset turns with the hand or (Follow HOLD) does not, a new offset starts again, reset; one release
+per handover, re-arm when gripper and hand part,
 `rearm_distance` 0 stays latched, two handovers in a row with the detector).
 `test_pose_age` (`core/pose_age`, the age check both nodes share: static and future stamps count
 as current, stale above the timeout and fresh again only at half of it, 0 = off).
 `gripper_age_nodes_test.launch.py` runs both executables against a gtest binary that publishes the
 hand and the gripper's TF and stalls it: a fresh pose releases after the hold; a stall within the
 hold gives no release, and fresh again needs a full hold; the target holds still while the pose
-is old, even with the hand moving, and follows the hand again once it is fresh. The estimator is
+is old, even with the hand moving, and follows the hand again once it is fresh. The same binary sets
+`offset` on the running success detector. The estimator is
 robot_localization's own, tested upstream; the handover runs in the simulation check it together
 with the rest.

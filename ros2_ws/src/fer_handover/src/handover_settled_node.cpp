@@ -16,16 +16,18 @@
 // next DDS heartbeat, and the lookup returns the old pose meanwhile) could show the gripper at the
 // hand while it is elsewhere: no sample counts then, nothing is published, and the success streak
 // starts again (a full `hold` on fresh poses) once the pose is at most half of it old.
+// offset and offset_turns (the Follow goal's offset and orientation mode) may change while the node
+// runs; the success streak then starts again.
 
 #include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
-#include <vector>
 
 #include "fer_handover/core/pose_age.hpp"
 #include "fer_handover/core/settled_detector.hpp"
 #include "nav_msgs/msg/odometry.hpp"
+#include "offset_parameters.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "std_msgs/msg/float64_multi_array.hpp"
 #include "std_msgs/msg/header.hpp"
@@ -44,6 +46,7 @@ public:
   : rclcpp::Node("handover_settled"),
     reference_(declare_parameter("reference_frame", std::string("base"))),
     gripper_frame_(declare_parameter("gripper_frame", std::string("fer_hand_tcp"))),
+    offset_(*this),
     detector_(read_settings()),
     latch_(declare_parameter("rearm_distance", 0.10)),
     gripper_check_(declare_parameter("gripper_timeout", 0.1)),
@@ -84,16 +87,17 @@ public:
     const SettledSettings & s = detector_.settings();
     RCLCPP_INFO(
       get_logger(),
-      "handover_settled: %s vs %s; settled = within %.3f m of hand + offset [%.3f %.3f %.3f], hand "
-      "moved <= %.3f m, for %.2f s; release source %s on %s, re-armed beyond %.3f m",
+      "handover_settled: %s vs %s; settled = within %.3f m of hand + offset [%.3f %.3f %.3f] %s, "
+      "hand moved <= %.3f m, for %.2f s; release source %s on %s, re-armed beyond %.3f m",
       pose_topic.c_str(), gripper_frame_.c_str(), s.max_distance, s.offset.x(), s.offset.y(),
-      s.offset.z(), s.max_motion, s.hold, source.c_str(), release_topic.c_str(),
-      get_parameter("rearm_distance").as_double());
+      s.offset.z(), OffsetParameters::text(offset_.value()), s.max_motion, s.hold, source.c_str(),
+      release_topic.c_str(), get_parameter("rearm_distance").as_double());
     if (const double r = get_parameter("rearm_distance").as_double();
         r > 0.0 && r <= s.max_distance)
     {
       throw std::invalid_argument("handover_settled: rearm_distance must be 0 or > max_distance");
     }
+    offset_.on_change([this](const Offset & o) { detector_.set_offset(o.vector, o.turns); });
   }
 
 private:
@@ -103,12 +107,8 @@ private:
     s.max_distance = declare_parameter("max_distance", s.max_distance);
     s.max_motion = declare_parameter("max_motion", s.max_motion);
     s.hold = declare_parameter("hold", s.hold);
-    const auto o = declare_parameter("offset", std::vector<double>{0.0, 0.0, 0.0});
-    if (o.size() != 3)
-    {
-      throw std::invalid_argument("handover_settled: offset needs 3 values");
-    }
-    s.offset = {o[0], o[1], o[2]};
+    s.offset = offset_.value().vector;
+    s.offset_turns = offset_.value().turns;
     s.validate();
     return s;
   }
@@ -179,6 +179,7 @@ private:
   }
 
   std::string reference_, gripper_frame_;
+  OffsetParameters offset_;  // before detector_, whose settings need it
   SettledDetector detector_;
   ReleaseLatch latch_;
   PoseAgeCheck gripper_check_;

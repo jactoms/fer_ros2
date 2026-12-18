@@ -28,6 +28,8 @@
 // next DDS heartbeat, and the lookup returns the old pose meanwhile) steers neither the blend nor
 // a freeze point: the last target is published again, still and with the new stamp, and the
 // time counts in no rule (TargetProvider::skip()) until the pose is at most half of it old.
+// offset and offset_turns (the Follow goal's offset and orientation mode) may change while the node
+// runs, between Follow goals: every rule then starts again.
 
 #include <chrono>
 #include <cmath>
@@ -42,6 +44,7 @@
 #include "geometry_msgs/msg/pose_with_covariance_stamped.hpp"
 #include "geometry_msgs/msg/transform_stamped.hpp"
 #include "nav_msgs/msg/odometry.hpp"
+#include "offset_parameters.hpp"
 #include "rclcpp/parameter_client.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "std_msgs/msg/float64_multi_array.hpp"
@@ -116,6 +119,7 @@ public:
     output_(declare_parameter("output_frame", std::string("handover_target"))),
     gripper_time_constant_(declare_parameter("gripper_velocity_time_constant", 0.05)),
     target_time_constant_(declare_parameter("target_velocity_time_constant", 0.05)),
+    offset_(*this),
     settings_(read_settings()),
     tf_buffer_(get_clock()),
     tf_listener_(tf_buffer_),
@@ -172,10 +176,10 @@ public:
       get_logger(),
       "handover_target: %s -> ~/odometry, TF %s in %s, gripper %s; blend %.2f-%.2f m (horizon "
       "%.2f s, lead <= %.2f m); stop on retreat > %.2f m/s or leaving the workspace within %.2f s "
-      "(for %.2f s); offset [%.3f %.3f %.3f]; workspace from %s",
+      "(for %.2f s); offset [%.3f %.3f %.3f] %s; workspace from %s",
       odometry_topic.c_str(), output_.c_str(), reference_.c_str(), gripper_frame_.c_str(), s.near,
       s.far, s.horizon, s.max_lead, s.retreat_speed, s.leave_horizon, s.retreat_hold, s.offset.x(),
-      s.offset.y(), s.offset.z(), workspace_from_.c_str());
+      s.offset.y(), s.offset.z(), OffsetParameters::text(offset_.value()), workspace_from_.c_str());
     RCLCPP_INFO(
       get_logger(),
       "handover_target v2: reach horizon %s (delay %.2f s, %.2f m/s, <= %.2f s); gate speed "
@@ -185,6 +189,16 @@ public:
       s.gate_speed_high, s.gate_uncertainty, s.standoff, s.target_max_speed,
       s.target_max_acceleration, s.max_lead, s.cv_horizon_max,
       s.retreat_reference == RetreatReference::BASE ? "base axis (v1)" : "person direction");
+    offset_.on_change(
+      [this](const Offset & o)
+      {
+        settings_.offset = o.vector;
+        settings_.offset_turns = o.turns;
+        if (provider_)
+        {
+          provider_->set_offset(o.vector, o.turns);
+        }
+      });
   }
 
 private:
@@ -205,7 +219,8 @@ private:
     s.resume_distance = declare_parameter("resume_distance", s.resume_distance);
     s.resume_hold = declare_parameter("resume_hold", s.resume_hold);
     s.resume_rate = declare_parameter("resume_rate", s.resume_rate);
-    s.offset = vector3(declare_parameter("offset", std::vector<double>{0.0, 0.0, 0.0}), "offset");
+    s.offset = offset_.value().vector;
+    s.offset_turns = offset_.value().turns;
     s.reach_horizon = declare_parameter("reach_horizon", s.reach_horizon);
     s.delay = declare_parameter("delay", s.delay);
     s.reach_speed = declare_parameter("reach_speed", s.reach_speed);
@@ -533,6 +548,7 @@ private:
   std::string reference_, gripper_frame_, output_;
   double gripper_time_constant_;
   double target_time_constant_;
+  OffsetParameters offset_;  // before settings_, which need it
   TargetSettings settings_;
   std::optional<TargetProvider> provider_;
   std::string workspace_from_;

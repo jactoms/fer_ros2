@@ -90,6 +90,22 @@ void TargetProvider::skip(double t)
   }
 }
 
+void TargetProvider::set_offset(const Eigen::Vector3d & offset, bool turns)
+{
+  TargetSettings s = settings_;
+  s.offset = offset;
+  s.offset_turns = turns;
+  s.validate();
+  settings_ = s;
+  reset();
+}
+
+Eigen::Vector3d TargetProvider::goal_offset(const Eigen::Quaterniond & orientation) const
+{
+  return settings_.offset_turns ? Eigen::Vector3d(orientation * settings_.offset)
+                                : settings_.offset;
+}
+
 bool TargetProvider::inside(const Eigen::Vector3d & p, double margin) const
 {
   return (p.array() >= settings_.workspace_min.array() - margin).all() &&
@@ -108,9 +124,13 @@ Target TargetProvider::update(
 
   // Goal point (where the gripper should be) and its velocity, as Follow sees them.
   const Eigen::Quaterniond q = hand.orientation.normalized();
-  const Eigen::Vector3d arm = q * s.offset;
+  const Eigen::Vector3d arm = goal_offset(q);
   const Eigen::Vector3d goal = hand.position + arm;
-  const Eigen::Vector3d goal_velocity = hand.velocity + hand.angular_velocity.cross(arm);
+  Eigen::Vector3d goal_velocity = hand.velocity;
+  if (s.offset_turns)
+  {
+    goal_velocity += hand.angular_velocity.cross(arm);
+  }
   const Eigen::Vector2d horizontal = goal.head<2>();
   const double radial_speed =
     horizontal.norm() > 1e-6 ? goal_velocity.head<2>().dot(horizontal.normalized()) : 0.0;
@@ -271,7 +291,8 @@ Target TargetProvider::update(
     mode_ = TargetMode::STOPPED;
     reason_ = retreat ? StopReason::RETREAT : StopReason::LEAVING;
     frozen_orientation_ = orientation;
-    frozen_position_ = gripper + gripper_velocity * s.freeze_lead - frozen_orientation_ * s.offset;
+    frozen_position_ =
+      gripper + gripper_velocity * s.freeze_lead - goal_offset(frozen_orientation_);
     resume_time_ = 0.0;  // the streak begins after the stop
   }
   else if (mode_ == TargetMode::STOPPED && resume_time_ >= s.resume_hold - EPS)

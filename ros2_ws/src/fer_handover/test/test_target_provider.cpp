@@ -193,6 +193,59 @@ TEST(TargetProvider, RetreatFreezesTheTargetWhereTheGripperStops)
   EXPECT_TRUE(goal.isApprox(Eigen::Vector3d(0.42, 0.0, 0.50), 1e-9));
 }
 
+/// A hand turned by 0.6 rad about x that pulls back at 0.3 m/s, the gripper where Follow's HOLD
+/// keeps it (10 cm above the hand at the start): the target once stopped.
+Target pull_back_turned(TargetProvider & provider, const Eigen::Vector3d & gripper)
+{
+  Target t;
+  for (int k = 0; k <= 40; ++k)
+  {
+    const double time = k * DT;
+    HandState h = hand_at(
+      time, Eigen::Vector3d(0.40, 0.0, 0.35) + Eigen::Vector3d(0.3, 0, 0) * time, {0.3, 0.0, 0.0});
+    h.orientation = Eigen::AngleAxisd(0.6, Eigen::Vector3d::UnitX());
+    t = provider.update(h, gripper, Eigen::Vector3d::Zero());
+  }
+  return t;
+}
+
+TEST(TargetProvider, AnOffsetThatDoesNotTurnFreezesTheTargetAtTheGripperForHold)
+{
+  TargetSettings s;
+  s.offset = {0.0, 0.0, 0.10};
+  s.offset_turns = false;  // Follow HOLD: its goal is target + offset, whatever the hand's turn
+  TargetProvider provider{s};
+  const Eigen::Vector3d gripper{0.40, 0.0, 0.45};
+  const Target t = pull_back_turned(provider, gripper);
+  ASSERT_EQ(t.mode, TargetMode::STOPPED);
+  EXPECT_TRUE((t.position + s.offset).isApprox(gripper, 1e-9));
+  // The distance is Follow's too: the hand has moved 0.3 m/s x 0.2 s away.
+  EXPECT_NEAR(t.distance, 0.06, 1e-9);
+
+  // Turning the offset (FULL) would put HOLD's goal 2 x 0.1 m x sin(0.3) = 5.9 cm beside it.
+  s.offset_turns = true;
+  TargetProvider turning{s};
+  const Target wrong = pull_back_turned(turning, gripper);
+  ASSERT_EQ(wrong.mode, TargetMode::STOPPED);
+  EXPECT_NEAR((wrong.position + s.offset - gripper).norm(), 0.0591, 1e-4);
+}
+
+TEST(TargetProvider, SetOffsetStartsAgainWithTheNewOffset)
+{
+  TargetSettings s;
+  s.offset = {0.0, 0.0, 0.10};
+  TargetProvider provider{s};
+  const Eigen::Vector3d gripper{0.40, 0.0, 0.45};
+  ASSERT_EQ(pull_back_turned(provider, gripper).mode, TargetMode::STOPPED);
+  EXPECT_THROW(provider.set_offset({0.0, 0.0, NAN}, false), std::invalid_argument);
+  EXPECT_TRUE(provider.settings().offset == s.offset);
+  provider.set_offset({0.0, 0.0, 0.08}, false);
+  const Target t =
+    provider.update(hand_at(1.0, {0.40, 0.0, 0.35}), gripper, Eigen::Vector3d::Zero());
+  EXPECT_EQ(t.mode, TargetMode::TRACKING);
+  EXPECT_NEAR(t.distance, 0.02, 1e-9);
+}
+
 TEST(TargetProvider, PredictedToLeaveTheWorkspaceStops)
 {
   // Goal near the box's +y face (y 0.25, face at 0.30), moving +y at 0.2 m/s. Radial speed

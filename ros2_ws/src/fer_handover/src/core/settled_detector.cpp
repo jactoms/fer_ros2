@@ -26,6 +26,16 @@ void SettledDetector::reset()
   settled_ = false;
 }
 
+void SettledDetector::set_offset(const Eigen::Vector3d & offset, bool turns)
+{
+  SettledSettings s = s_;
+  s.offset = offset;
+  s.offset_turns = turns;
+  s.validate();
+  s_ = s;
+  reset();
+}
+
 Settled SettledDetector::update(
   double t, const Eigen::Vector3d & hand, const Eigen::Quaterniond & hand_orientation,
   const Eigen::Vector3d & gripper)
@@ -51,7 +61,9 @@ Settled SettledDetector::update(
     motion = std::max(motion, (pi - hand).norm());
   }
   const bool full_window = window_.front().first <= t - s_.hold + 1e-9;
-  const Eigen::Vector3d goal = hand + hand_orientation.normalized() * s_.offset;
+  const Eigen::Vector3d offset =
+    s_.offset_turns ? Eigen::Vector3d(hand_orientation.normalized() * s_.offset) : s_.offset;
+  const Eigen::Vector3d goal = hand + offset;
   out.distance = (gripper - goal).norm();
   out.motion = motion;
   // The hold and the stillness window cover the same last `hold` seconds.
