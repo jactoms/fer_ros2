@@ -194,7 +194,7 @@ TEST(TargetProvider, RetreatFreezesTheTargetWhereTheGripperStops)
   TargetSettings s;
   s.offset = {0.0, 0.0, 0.10};  // gripper 10 cm above the hand, as the Follow goal
   TargetProvider provider{s};
-  const Eigen::Vector3d gripper{0.40, 0.0, 0.50};
+  const Eigen::Vector3d gripper{0.40, 0.0, 0.48};
   const Eigen::Vector3d gripper_velocity{0.2, 0.0, 0.0};
   std::optional<double> stopped_at;
   Target t;
@@ -218,7 +218,44 @@ TEST(TargetProvider, RetreatFreezesTheTargetWhereTheGripperStops)
   EXPECT_NEAR(t.radial_speed, 0.3, 1e-9);
   // Goal point (target + offset) = gripper + its velocity * freeze_lead (0.1 s): 2 cm ahead.
   const Eigen::Vector3d goal = t.position + t.orientation * s.offset;
-  EXPECT_TRUE(goal.isApprox(Eigen::Vector3d(0.42, 0.0, 0.50), 1e-9));
+  EXPECT_TRUE(goal.isApprox(Eigen::Vector3d(0.42, 0.0, 0.48), 1e-9));
+}
+
+/// The goal point frozen when a hand, 10 cm below its goal point, pulls back from the robot.
+Eigen::Vector3d frozen_goal(TargetSettings s, const Eigen::Vector3d & gripper)
+{
+  s.offset = {0.0, 0.0, 0.10};
+  TargetProvider provider{s};
+  const Target t = run(provider, 0.0, 0.2, {0.40, 0.0, 0.30}, {0.3, 0.0, 0.0}, gripper);
+  EXPECT_EQ(t.mode, TargetMode::STOPPED);
+  return t.position + s.offset;
+}
+
+TEST(TargetProvider, AGripperAtTheEdgeFreezesTheTargetInsideTheWorkspace)
+{
+  // Outside the box Follow ignores the frozen goal and goes on to the retreating hand's last one.
+  const TargetSettings s;
+  const auto expect_goal = [&s](const Eigen::Vector3d & gripper, const Eigen::Vector3d & goal)
+  {
+    EXPECT_TRUE(frozen_goal(s, gripper).isApprox(goal, 1e-9))
+      << gripper.transpose() << " -> " << frozen_goal(s, gripper).transpose();
+  };
+  expect_goal({0.28, 0.0, 0.505}, {0.28, 0.0, 0.495});     // above the top (W1 on the robot)
+  expect_goal({0.28, 0.0, 0.50}, {0.28, 0.0, 0.495});      // on the wall: rounding must not decide
+  expect_goal({0.24, 0.31, 0.52}, {0.255, 0.295, 0.495});  // a corner
+  expect_goal({0.307, 0.0, 0.487}, {0.307, 0.0, 0.487});   // home: inside, stays
+}
+
+TEST(TargetProvider, AGripperBeyondTheReachLimitFreezesTheTargetWithinIt)
+{
+  TargetSettings s;
+  s.workspace_reach_radius = 0.55;
+  const Eigen::Vector3d gripper{0.45, 0.25, 0.45};  // in the box, 61 cm from the reach centre
+  const Eigen::Vector3d goal = frozen_goal(s, gripper);
+  EXPECT_LE((goal - s.workspace_reach_center).norm(), s.workspace_reach_radius - 0.004);
+  EXPECT_TRUE((goal.array() >= s.workspace_min.array()).all());
+  EXPECT_TRUE((goal.array() <= s.workspace_max.array()).all());
+  EXPECT_LT((goal - gripper).norm(), 0.08);
 }
 
 /// A hand turned by 0.6 rad about x that pulls back at 0.3 m/s, the gripper where Follow's HOLD

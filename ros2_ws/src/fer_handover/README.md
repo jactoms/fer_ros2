@@ -98,7 +98,9 @@ and d = |g − gripper|.
   for `retreat_hold` (0.1 s) — *retreat* — or g predicted `leave_horizon` (0.3 s) ahead is outside
   the workspace box while it moves away faster than `leave_speed` — *leaving*. The target freezes
   so that g lies at gripper + gripper velocity·`freeze_lead`, about where the arm comes to rest:
-  the arm brakes and waits (stop-safe Follow keeps it from running past). From the first sample of
+  the arm brakes and waits (stop-safe Follow keeps it from running past). That point is kept 5 mm
+  inside the workspace: Follow ignores a goal outside it and would go on to the last one inside, the
+  retreating hand's (on the robot 25 cm towards the person, W1 with the gripper at the box top). From the first sample of
   either rule on, before `retreat_hold` has passed, the target's velocity is 0 while its position
   still follows the hand: the arm answers with a delay and would carry out that velocity after the
   stop (on the robot 37 mm away from the frozen goal and back, N4 at speed 0.2, before this rule).

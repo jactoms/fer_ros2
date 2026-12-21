@@ -148,7 +148,9 @@ struct Target
 /// `leave_horizon` ahead is outside the workspace box while it moves away faster than
 /// `leave_speed` (LEAVING). The target is frozen so that the goal point (target + offset) lies
 /// at gripper + gripper velocity x `freeze_lead` (about where the arm comes to rest): the arm
-/// brakes and waits. The orientation is frozen too.
+/// brakes and waits. The orientation is frozen too. A point outside the workspace (the gripper may
+/// be at its edge, e.g. near home) is moved to just inside it: Follow would ignore it and go on to
+/// the last goal inside, the retreating hand's (seen on the robot: 25 cm towards the person).
 /// Until `retreat_hold` has passed the target's position still follows the hand, but
 /// `Target::pulling_away` says that its velocity must not be fed forward: the arm answers with a
 /// delay, so it would carry out that velocity after the target has stopped (measured: 37 mm).
@@ -205,6 +207,8 @@ public:
 private:
   /// \p p inside the workspace box grown by \p margin on every side.
   bool inside(const Eigen::Vector3d & p, double margin) const;
+  /// \p p moved into the workspace, just inside its walls (unchanged if it is there already).
+  Eigen::Vector3d into_workspace(Eigen::Vector3d p) const;
   /// Hand -> goal point in the reference frame, for a hand turned by \p orientation.
   Eigen::Vector3d goal_offset(const Eigen::Quaterniond & orientation) const;
 

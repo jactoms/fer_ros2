@@ -12,6 +12,7 @@ namespace
 {
 
 constexpr double EPS = 1e-9;
+constexpr double WALL_MARGIN = 0.005;  // m, a frozen goal point stays this far inside the workspace
 
 void require(bool ok, const std::string & what)
 {
@@ -113,6 +114,30 @@ bool TargetProvider::inside(const Eigen::Vector3d & p, double margin) const
          (settings_.workspace_reach_radius <= 0.0 ||
           (p - settings_.workspace_reach_center).norm() <=
             settings_.workspace_reach_radius + margin);
+}
+
+Eigen::Vector3d TargetProvider::into_workspace(Eigen::Vector3d p) const
+{
+  const TargetSettings & s = settings_;
+  const Eigen::Array3d half = 0.5 * (s.workspace_max - s.workspace_min).array();
+  const Eigen::Array3d margin = half.min(WALL_MARGIN);
+  const Eigen::Array3d low = s.workspace_min.array() + margin;
+  const Eigen::Array3d high = s.workspace_max.array() - margin;
+  const double radius =
+    std::max(0.5 * s.workspace_reach_radius, s.workspace_reach_radius - WALL_MARGIN);
+  // Box and reach sphere in turn, both convex: this ends in a point inside both. Without a reach
+  // limit the first pass is the nearest point of the box.
+  for (int k = 0; k < 100; ++k)
+  {
+    p = p.array().max(low).min(high).matrix();
+    const Eigen::Vector3d reach = p - s.workspace_reach_center;
+    if (s.workspace_reach_radius <= 0.0 || reach.norm() <= radius + EPS)
+    {
+      break;
+    }
+    p = s.workspace_reach_center + reach * (radius / reach.norm());
+  }
+  return p;
 }
 
 Target TargetProvider::update(
@@ -287,12 +312,14 @@ Target TargetProvider::update(
   }
   else if (mode_ != TargetMode::STOPPED && started_ && (retreat || leave))
   {
-    // Freeze so that the goal point lies about where the arm comes to rest.
+    // Freeze so that the goal point lies about where the arm comes to rest, but inside the
+    // workspace: Follow ignores a goal outside it and would go on to the last one inside, which is
+    // the retreating hand's.
     mode_ = TargetMode::STOPPED;
     reason_ = retreat ? StopReason::RETREAT : StopReason::LEAVING;
     frozen_orientation_ = orientation;
     frozen_position_ =
-      gripper + gripper_velocity * s.freeze_lead - goal_offset(frozen_orientation_);
+      into_workspace(gripper + gripper_velocity * s.freeze_lead) - goal_offset(frozen_orientation_);
     resume_time_ = 0.0;  // the streak begins after the stop
   }
   else if (mode_ == TargetMode::STOPPED && resume_time_ >= s.resume_hold - EPS)
