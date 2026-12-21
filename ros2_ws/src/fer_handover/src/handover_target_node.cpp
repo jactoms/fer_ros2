@@ -6,7 +6,7 @@
 // stamp:
 //   ~/odometry  nav_msgs/Odometry  the target Follow follows (hand blended with the predicted
 //               hand by distance; frozen while the hand retreats), with its velocity: 0 while
-//               stopped, else the difference of the target's positions (low-pass
+//               stopped or the hand pulls away, else the difference of the target's positions (low-pass
 //               target_velocity_time_constant) and the hand's angular velocity; the twist in the
 //               target's frame (child_frame_id <output_frame>)
 //   TF <reference_frame> -> <output_frame>   the same target, for RViz
@@ -455,22 +455,24 @@ private:
       last_mode_ = target.mode;
     }
 
-    // The target's own velocity: 0 while it is frozen, else the low-passed difference of its
-    // positions; its orientation is the hand's, so it turns with the hand's angular velocity.
-    const bool stopped = target.mode == TargetMode::STOPPED;
-    if (!stopped && target_t_ && t > *target_t_)
+    // The target's own velocity: 0 while it is frozen or the hand pulls away (the stop follows
+    // after retreat_hold; the arm would carry out a velocity sent now after it), else the
+    // low-passed difference of its positions; its orientation is the hand's, so it turns with
+    // the hand's angular velocity.
+    const bool still = target.mode == TargetMode::STOPPED || target.pulling_away;
+    if (!still && target_t_ && t > *target_t_)
     {
       const double dt = t - *target_t_;
       const double a = dt / (target_time_constant_ + dt);
       target_v_ += a * ((target.position - target_p_) / dt - target_v_);
     }
-    if (stopped)
+    if (still)
     {
       target_v_.setZero();
     }
     target_t_ = t;
     target_p_ = target.position;
-    const Eigen::Vector3d target_w = stopped ? Eigen::Vector3d::Zero() : hand.angular_velocity;
+    const Eigen::Vector3d target_w = still ? Eigen::Vector3d::Zero() : hand.angular_velocity;
     const Eigen::Matrix3d rt = target.orientation.toRotationMatrix().transpose();
     nav_msgs::msg::Odometry odometry;
     odometry.header.stamp = in.header.stamp;

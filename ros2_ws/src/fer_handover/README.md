@@ -23,7 +23,7 @@ messages, not TF: the hand (simulated, replayed or tracked) is a
 | Node | Reads | Publishes |
 |---|---|---|
 | `hand_estimator` (robot_localization `ekf_node`) | `pose0` (`/hand/pose`, `PoseWithCovarianceStamped` with its covariance; a measurement in another frame than `base` is transformed with TF) | `/hand_estimator/odometry` (remapped `odometry/filtered`; `nav_msgs/Odometry`: pose + covariance in `base`, velocity and angular velocity + covariance in the hand's frame `hand_filtered`); `/diagnostics`. No TF (`publish_tf: false`) |
-| `handover_target` | `odometry_topic` (`/hand_estimator/odometry`), `measurement_topic` (`/hand/pose`, the lost-hand check), TF `base` → `fer_hand_tcp` (gripper; velocity by finite difference), Follow's workspace box and reach limit read once from the motion server's `follow_workspace_*` parameters (`workspace_from`) | `~/odometry` (`nav_msgs/Odometry`, what Follow follows: the target with its velocity, 0 while stopped, else the low-passed difference of its positions, and the hand's angular velocity), stamped with the hand sample's stamp; TF `handover_target` (for RViz); `~/state` [t, mode (0 tracking, 1 stopped, 2 resuming), reason (0 none, 1 retreat, 2 leaving), weight, distance, radial_speed, horizon, gate, lead, away_speed]; mode changes logged |
+| `handover_target` | `odometry_topic` (`/hand_estimator/odometry`), `measurement_topic` (`/hand/pose`, the lost-hand check), TF `base` → `fer_hand_tcp` (gripper; velocity by finite difference), Follow's workspace box and reach limit read once from the motion server's `follow_workspace_*` parameters (`workspace_from`) | `~/odometry` (`nav_msgs/Odometry`, what Follow follows: the target with its velocity, 0 while stopped or the hand pulls away, else the low-passed difference of its positions, and the hand's angular velocity), stamped with the hand sample's stamp; TF `handover_target` (for RViz); `~/state` [t, mode (0 tracking, 1 stopped, 2 resuming), reason (0 none, 1 retreat, 2 leaving), weight, distance, radial_speed, horizon, gate, lead, away_speed]; mode changes logged |
 | `handover_settled` | `odometry_topic` (`/hand_estimator/odometry`, its pose), TF `base` → `fer_hand_tcp` | `~/state` [t, settled, distance, motion, streak]; `/handover/release` (`std_msgs/Header`, frame_id `auto`) once per success with `release_source: auto`; service `~/reset` |
 
 **One clock.** Every node takes its times from the hand samples' stamps (novelty, hold timers,
@@ -98,7 +98,10 @@ and d = |g − gripper|.
   for `retreat_hold` (0.1 s) — *retreat* — or g predicted `leave_horizon` (0.3 s) ahead is outside
   the workspace box while it moves away faster than `leave_speed` — *leaving*. The target freezes
   so that g lies at gripper + gripper velocity·`freeze_lead`, about where the arm comes to rest:
-  the arm brakes and waits (stop-safe Follow keeps it from running past).
+  the arm brakes and waits (stop-safe Follow keeps it from running past). From the first sample of
+  either rule on, before `retreat_hold` has passed, the target's velocity is 0 while its position
+  still follows the hand: the arm answers with a delay and would carry out that velocity after the
+  stop (on the robot 37 mm away from the frozen goal and back, N4 at speed 0.2, before this rule).
 - **Resume**: g inside the box and no more than `resume_distance` (1 cm) further from the base
   axis than the closest it has been, for `resume_hold` (0.3 s) — the hand holds still or comes
   back (positions, not the velocity estimate, whose noise at rest is ±0.05 m/s): the target glides from the frozen pose to the live one at

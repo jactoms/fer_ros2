@@ -161,6 +161,34 @@ TEST(TargetProvider, AShortPullBackDoesNotStop)
   EXPECT_EQ(t.mode, TargetMode::TRACKING);
 }
 
+TEST(TargetProvider, AHandPullingAwayIsReportedFromTheFirstSampleOn)
+{
+  // Before retreat_hold has passed: still TRACKING, but no velocity may be fed forward. It ends
+  // with the pull-back.
+  TargetProvider provider{TargetSettings{}};
+  const Eigen::Vector3d gripper{0.40, 0.0, 0.50};
+  run(
+    provider, 0.0, 0.08, {0.40, 0.0, 0.35}, {0.3, 0, 0}, gripper,
+    [](double, const Target & t)
+    {
+      EXPECT_EQ(t.mode, TargetMode::TRACKING);
+      EXPECT_TRUE(t.pulling_away);
+    });
+  EXPECT_FALSE(run(provider, 0.085, 0.0, {0.424, 0.0, 0.35}, {0, 0, 0}, gripper).pulling_away);
+}
+
+TEST(TargetProvider, AReachADriftAndAHandOutsideAreNotPullingAway)
+{
+  const auto pulls = [](const Eigen::Vector3d & p, const Eigen::Vector3d & v)
+  {
+    TargetProvider provider{TargetSettings{}};
+    return run(provider, 0.0, 0.0, p, v, {0.40, 0.0, 0.50}).pulling_away;
+  };
+  EXPECT_FALSE(pulls({0.55, 0.0, 0.35}, {-0.8, 0.0, 0.0}));  // reach
+  EXPECT_FALSE(pulls({0.40, 0.0, 0.35}, {0.03, 0.0, 0.0}));  // drift while presenting
+  EXPECT_FALSE(pulls({0.80, 0.0, 0.35}, {0.5, 0.0, 0.0}));   // outside: Follow holds
+}
+
 TEST(TargetProvider, RetreatFreezesTheTargetWhereTheGripperStops)
 {
   TargetSettings s;
@@ -624,6 +652,20 @@ TEST(RetreatReference, PersonDoesNotStopACrossing)
       EXPECT_FALSE(stopped(modes, StopReason::NONE)) << "reference " << static_cast<int>(r);
     }
   }
+}
+
+TEST(RetreatReference, PersonDoesNotTakeACrossingForPullingAway)
+{
+  TargetSettings s;
+  const auto pulls = [&s]
+  {
+    TargetProvider provider{s};
+    return run(provider, 0.0, 0.0, {0.45, 0.15, 0.35}, {0.0, 0.6, 0.0}, {0.45, 0.15, 0.45})
+      .pulling_away;
+  };
+  EXPECT_TRUE(pulls());  // base: past the centre the distance to the base axis grows
+  s.retreat_reference = RetreatReference::PERSON;
+  EXPECT_FALSE(pulls());
 }
 
 TEST(RetreatReference, EveryRuleStopsARealWithdraw)

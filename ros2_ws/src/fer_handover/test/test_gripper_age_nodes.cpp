@@ -3,10 +3,12 @@
 // hand (/hand_estimator/odometry, 100 Hz) and the gripper (TF base -> fer_hand_tcp), fresh or
 // stalled (nothing sent: the listeners keep the last pose, which ages as after a lost /tf sample),
 // and stands in for the motion server whose workspace parameters handover_target reads. It also
-// sets handover_settled's offset while it runs.
+// sets handover_settled's offset while it runs, and moves the hand to see which velocity
+// handover_target sends.
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <memory>
@@ -100,6 +102,14 @@ public:
     hand_ = p;
   }
 
+  /// Move the hand along x with \p velocity (m/s) for \p steps samples of 10 ms, then hold it.
+  void move_hand(double velocity, int steps)
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    velocity_ = velocity;
+    steps_ = steps;
+  }
+
   std::vector<double> releases()
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -139,8 +149,15 @@ private:
   {
     Point hand, gripper;
     bool fresh = false;
+    double velocity = 0.0;
     {
       std::lock_guard<std::mutex> lock(mutex_);
+      if (steps_ > 0)
+      {
+        --steps_;
+        velocity = velocity_;
+        hand_.x += velocity * 0.01;
+      }
       hand = hand_;
       gripper = gripper_;
       fresh = gripper_fresh_;
@@ -166,6 +183,7 @@ private:
     odometry.pose.pose.position.y = hand.y;
     odometry.pose.pose.position.z = hand.z;
     odometry.pose.pose.orientation.w = 1.0;
+    odometry.twist.twist.linear.x = velocity;
     hand_pub_->publish(odometry);
   }
 
@@ -173,6 +191,8 @@ private:
   Point hand_{kHand};
   Point gripper_{kHand};  // the gripper at the hand's goal point (offset 0): success once still
   bool gripper_fresh_{true};
+  double velocity_{0.0};  // m/s, along x
+  int steps_{0};          // samples left to move
   std::vector<double> releases_;
   std::vector<TargetSample> targets_;
   tf2_ros::TransformBroadcaster broadcaster_;
@@ -280,6 +300,31 @@ TEST_F(GripperAgeNodes, TargetHoldsStillWhileThePoseIsOldThenFollowsTheHandAgain
   }
   ASSERT_FALSE(after.empty());
   EXPECT_LT(distance(after.back().position, moved), 5e-3) << "the target did not follow again";
+}
+
+TEST_F(GripperAgeNodes, NoVelocityIsSentWhileTheHandPullsAway)
+{
+  const auto top_speed = [](double from)
+  {
+    double top = 0.0;
+    for (const auto & s : driver->targets())
+    {
+      top = s.t > from ? std::max(top, s.speed) : top;
+    }
+    return top;
+  };
+  // Away for 0.06 s, less than retreat_hold: the target follows, without a velocity.
+  const double away = driver->now().seconds();
+  driver->move_hand(0.3, 6);
+  std::this_thread::sleep_for(300ms);
+  EXPECT_NEAR(driver->targets().back().position.x, Driver::kHand.x + 0.018, 1e-3);
+  EXPECT_EQ(top_speed(away), 0.0);
+  // Towards the robot the velocity is sent.
+  const double back = driver->now().seconds();
+  driver->move_hand(-0.3, 6);
+  std::this_thread::sleep_for(300ms);
+  EXPECT_NEAR(driver->targets().back().position.x, Driver::kHand.x, 1e-3);
+  EXPECT_GT(top_speed(back), 0.1);
 }
 
 TEST_F(GripperAgeNodes, ANewOffsetCountsFromTheNextSampleAndAWrongOneIsRefused)

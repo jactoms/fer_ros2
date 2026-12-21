@@ -118,6 +118,9 @@ struct Target
   Eigen::Quaterniond orientation{Eigen::Quaterniond::Identity()};
   TargetMode mode{TargetMode::TRACKING};
   StopReason reason{StopReason::NONE};
+  /// The retreat or the leaving rule holds, from its first sample on (before `retreat_hold` has
+  /// passed): the hand's velocity must not be fed forward, see TargetProvider.
+  bool pulling_away{false};
   double weight{0.0};        ///< blend weight of the prediction, 0 = hand, 1 = predicted hand
   double distance{0.0};      ///< m, gripper -> goal point (hand + offset)
   double radial_speed{0.0};  ///< m/s, of the goal point, > 0 away from the base axis
@@ -146,6 +149,9 @@ struct Target
 /// `leave_speed` (LEAVING). The target is frozen so that the goal point (target + offset) lies
 /// at gripper + gripper velocity x `freeze_lead` (about where the arm comes to rest): the arm
 /// brakes and waits. The orientation is frozen too.
+/// Until `retreat_hold` has passed the target's position still follows the hand, but
+/// `Target::pulling_away` says that its velocity must not be fed forward: the arm answers with a
+/// delay, so it would carry out that velocity after the target has stopped (measured: 37 mm).
 ///
 /// RESUMING: entered from STOPPED once, for `resume_hold` in a row, the goal point is inside
 /// the box and no more than `resume_distance` further from the base axis than the closest it has

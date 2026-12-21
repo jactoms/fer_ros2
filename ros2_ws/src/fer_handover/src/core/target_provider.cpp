@@ -317,6 +317,7 @@ Target TargetProvider::update(
   out.orientation = orientation;
   out.mode = mode_;
   out.reason = reason_;
+  out.pulling_away = moving_away || leaving;
   out.weight = weight_;
   out.distance = distance;
   out.radial_speed = radial_speed;
