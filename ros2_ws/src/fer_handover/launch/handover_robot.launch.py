@@ -26,7 +26,10 @@ The robot setup, logged at start with a NON-DEFAULT warning for every difference
 defaults:
   - Follow shaping profile conservative, in MuJoCo as well (the package uses max_sim90 there),
     so a rehearsal in the simulation moves as the robot will;
-  - Follow feed-forward ahead band off (0);
+  - Follow feed-forward only behind the goal (follow_ahead_band 0.03 m, as the simulation demo):
+    the arm goes to meet a hand that comes towards it instead of copying its velocity and backing
+    away; follow_ahead_band:=0 = off, the package default. Cost: after an aborted reach it runs a
+    few mm further past the turning point;
   - the workspace box and the speed cap as in the package (no fixed cap);
   - retreat_reference person with person_direction (the package default is base);
   - no tracker-fault injector, anticipation v1, orientation HOLD unless orientation_mode:=full;
@@ -64,8 +67,7 @@ HOME = [0.0, -0.785, 0.0, -2.356, 0.0, 1.571, 0.785]
 MOTION = {
     'follow_shaping_profile': 'conservative',
     'follow_shaping_profile_mujoco': '',
-    'follow_feedforward_ahead_band': 0.0,
-}
+}  # + follow_feedforward_ahead_band from follow_ahead_band
 MOTION_REPORTED = ('follow_max_speed', 'follow_workspace_min', 'follow_workspace_max',
                    'follow_workspace_reach_radius')
 TARGET_TOPIC = {'B': '/static_goal', 'E': '/hand_estimator/odometry',
@@ -103,12 +105,12 @@ def _node_params(path: str, node: str) -> Dict:
         return yaml.safe_load(f)[node]['ros__parameters']
 
 
-def _motion_params(setup: Dict, warn) -> str:
+def _motion_params(setup: Dict, ahead_band: float, warn) -> str:
     """fer_moveit's motion server parameters with the robot setup (temporary file)."""
     with open(_share('fer_moveit', 'config', 'fer_moveit_motion_server.yaml')) as f:
         data = yaml.safe_load(f)
     params = data[next(iter(data))]['ros__parameters']
-    for name, value in MOTION.items():
+    for name, value in {**MOTION, 'follow_feedforward_ahead_band': ahead_band}.items():
         if params.get(name) != value:
             warn(f'NON-DEFAULT (robot setup): motion server {name} {value!r} '
                  f'(package {params.get(name)!r})')
@@ -156,6 +158,9 @@ def launch_setup(context, robot_args):
     for name, value in (('speed_scaling', speed), ('home_speed_scaling', home_speed)):
         if not 0.0 < value <= 1.0:
             raise RuntimeError(f'{name} must be in (0, 1], got {value}')
+    ahead_band = float(get('follow_ahead_band'))
+    if not 0.0 <= ahead_band < float('inf'):
+        raise RuntimeError(f'follow_ahead_band must be >= 0 (m, 0 = off), got {ahead_band}')
     if with_robot and hardware == 'real' and not get('robot_ip'):
         raise RuntimeError('hardware:=real needs robot_ip:=<FCI address> (or robot:=false for a '
                            'robot started elsewhere)')
@@ -178,7 +183,7 @@ def launch_setup(context, robot_args):
                  f"server is not applied ({robot['motion_server_params_file']})")
             setup['motion_server'] = {'params_file': robot['motion_server_params_file']}
         else:
-            robot['motion_server_params_file'] = _motion_params(setup, warn)
+            robot['motion_server_params_file'] = _motion_params(setup, ahead_band, warn)
         nodes.append(IncludeLaunchDescription(
             PythonLaunchDescriptionSource(_share('fer_ros2_bringup', 'launch',
                                                  'fer_manipulation.launch.py')),
@@ -281,6 +286,10 @@ def generate_launch_description() -> LaunchDescription:
         DeclareLaunchArgument('offset_z', default_value='0.10',
                               description='Gripper above the hand, m (Follow goal offset; also '
                                           'the target and the success detector).'),
+        DeclareLaunchArgument('follow_ahead_band', default_value='0.03',
+                              description='Follow feed-forward only behind the goal, faded out '
+                                          'over this much lead, m (robot setup 0.03; 0 = off, '
+                                          'the package default). Only with robot:=true.'),
         DeclareLaunchArgument('static_goal_xyz', default_value='0.40 0.0 0.35',
                               description='Stage B: static_goal in base, m (the goal point is '
                                           'offset_z above it; inside the workspace box).'),

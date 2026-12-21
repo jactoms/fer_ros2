@@ -215,7 +215,8 @@ ros2 launch fer_handover handover_robot.launch.py robot_ip:=<FCI address> stage:
 
 The robot setup, each difference from the package defaults logged as a `NON-DEFAULT` warning:
 shaping profile `conservative`, also in MuJoCo (a rehearsal moves as the robot will); feed-forward
-ahead band off; workspace box and speed cap as in the package; `retreat_reference:=person` with
+only behind the goal, `follow_ahead_band` 0.03 m (the arm goes to meet a hand that comes towards it
+instead of copying its velocity; 0 = off; costs a few mm more after an aborted reach); workspace box and speed cap as in the package; `retreat_reference:=person` with
 `person_direction` (measured where the person stands); no fault injector; anticipation v1;
 orientation HOLD unless `orientation_mode:=full`; `release_source:=auto`, `manual` as the
 fallback. The printed goals use `speed_scaling` 0.2 and `home_speed_scaling` 0.1. The release
