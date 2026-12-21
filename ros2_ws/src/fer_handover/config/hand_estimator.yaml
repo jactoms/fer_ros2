@@ -122,7 +122,7 @@ handover_target:
     delay: 0.14                    # s
     reach_speed: 0.5               # m/s
     horizon_max: 0.6               # s
-    cv_horizon_max: 10.0           # s, cap of the constant-velocity look-ahead (v2: 0.15)
+    cv_horizon_max: 10.0           # s, cap of the constant-velocity look-ahead (v2: 0.25)
     gate_speed_low: 0.0            # m/s, certainty gate ramp on the hand speed (0/0 = off)
     gate_speed_high: 0.0           # m/s
     gate_uncertainty: 0.0          # k of |lead|^2 / (|lead|^2 + k tau^2 tr(Sigma_v)); 0 = off

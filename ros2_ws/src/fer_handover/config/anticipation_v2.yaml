@@ -7,7 +7,7 @@ handover_target:
     delay: 0.14
     reach_speed: 0.5
     horizon_max: 0.6
-    cv_horizon_max: 0.15
+    cv_horizon_max: 0.25
     max_lead: 0.30
     gate_speed_low: 0.05
     gate_speed_high: 0.20
