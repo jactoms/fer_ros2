@@ -78,6 +78,7 @@ void TargetProvider::reset()
   weight_ = 0.0;
   retreat_time_ = leave_time_ = resume_time_ = 0.0;
   glide_ = 0.0;
+  pull_held_ = false;
   smooth_offset_.setZero();
   smooth_speed_ = 0.0;
   smooth_started_ = false;
@@ -276,6 +277,20 @@ Target TargetProvider::update(
   const bool leaving = in_workspace && !inside(goal_ahead, 0.0) && away_speed > s.leave_speed;
   retreat_time_ = moving_away ? retreat_time_ + dt : 0.0;
   leave_time_ = leaving ? leave_time_ + dt : 0.0;
+  // hold_while_pulling_away: from the streak's first sample, where the target was then.
+  if (s.hold_while_pulling_away && (moving_away || leaving) && mode_ == TargetMode::TRACKING)
+  {
+    if (!pull_held_)
+    {
+      pull_held_ = true;
+      pull_position_ = live_position;
+      pull_orientation_ = live_orientation;
+    }
+  }
+  else
+  {
+    pull_held_ = false;
+  }
   // Resume streak: inside, and not further from the base axis than the closest since the streak
   // began plus resume_distance; else the streak starts again from here.
   const double radius = away;  // awayness by the retreat reference (v1: distance to the base axis)
@@ -336,6 +351,11 @@ Target TargetProvider::update(
   {
     position = frozen_position_;
     orientation = frozen_orientation_;
+  }
+  else if (mode_ == TargetMode::TRACKING && pull_held_)
+  {
+    position = pull_position_;
+    orientation = pull_orientation_;
   }
   started_ = true;
 

@@ -219,6 +219,8 @@ private:
     s.leave_horizon = declare_parameter("leave_horizon", s.leave_horizon);
     s.leave_speed = declare_parameter("leave_speed", s.leave_speed);
     s.freeze_lead = declare_parameter("freeze_lead", s.freeze_lead);
+    s.hold_while_pulling_away =
+      declare_parameter("hold_while_pulling_away", s.hold_while_pulling_away);
     s.release_margin = declare_parameter("release_margin", s.release_margin);
     s.resume_distance = declare_parameter("resume_distance", s.resume_distance);
     s.resume_hold = declare_parameter("resume_hold", s.resume_hold);
@@ -458,8 +460,10 @@ private:
     // after retreat_hold; the arm would carry out a velocity sent now after it), else the
     // low-passed difference of its positions; its orientation is the hand's, so it turns with
     // the hand's angular velocity.
+    // The first sample after a still phase starts afresh: the target may jump back to the live hand
+    // then (hold_while_pulling_away, a release), and that jump is no velocity.
     const bool still = target.mode == TargetMode::STOPPED || target.pulling_away;
-    if (!still && target_t_ && t > *target_t_)
+    if (!still && !target_was_still_ && target_t_ && t > *target_t_)
     {
       const double dt = t - *target_t_;
       const double a = dt / (target_time_constant_ + dt);
@@ -471,6 +475,7 @@ private:
     }
     target_t_ = t;
     target_p_ = target.position;
+    target_was_still_ = still;
     const Eigen::Vector3d target_w = still ? Eigen::Vector3d::Zero() : hand.angular_velocity;
     const Eigen::Matrix3d rt = target.orientation.toRotationMatrix().transpose();
     nav_msgs::msg::Odometry odometry;
@@ -573,6 +578,7 @@ private:
   std::optional<double> target_t_;
   Eigen::Vector3d target_p_{Eigen::Vector3d::Zero()};
   Eigen::Vector3d target_v_{Eigen::Vector3d::Zero()};
+  bool target_was_still_{false};  // the last sample was STOPPED or pulling away
   PoseAgeCheck gripper_check_{0.0};
   std::optional<nav_msgs::msg::Odometry> last_odometry_;
   std::optional<double> gripper_t_;

@@ -478,6 +478,114 @@ TEST(TargetProvider, ResetStartsAfresh)
 // ---------------------------------------------------------------------------- anticipation v2
 
 /// Far away (weight 1), hand at \p p with \p v; gripper 1 m above.
+/// Hand at rest at \p p0 (goal point = gripper: aims at the hand) for 0.2 s, then pulling away with
+/// \p v. Returns every target after the pull began; \p begin gets the target just before it.
+std::vector<Target> pull_away(
+  TargetProvider & provider, const Eigen::Vector3d & p0, const Eigen::Vector3d & v, double duration,
+  Target * begin = nullptr)
+{
+  const Eigen::Vector3d gripper = p0 + provider.settings().offset;
+  const Target before = run(provider, 0.0, 0.2, p0, Eigen::Vector3d::Zero(), gripper);
+  if (begin)
+  {
+    *begin = before;
+  }
+  std::vector<Target> out;
+  run(
+    provider, 0.2 + DT, duration, p0 + v * DT, v, gripper,
+    [&out](double, const Target & t) { out.push_back(t); });
+  return out;
+}
+
+TEST(TargetProvider, HoldWhilePullingAwayKeepsTheTargetWhereThePullBegan)
+{
+  // hold_while_pulling_away: from the first sample of a retreat the target stays where it was,
+  // instead of following the hand for retreat_hold; Follow then builds up no command towards the
+  // leaving hand. The stop itself is unchanged.
+  TargetSettings s;
+  s.offset = {0.0, 0.0, 0.10};
+  s.hold_while_pulling_away = true;
+  TargetProvider provider{s};
+  Target begin;
+  const Eigen::Vector3d p0{0.40, 0.0, 0.33};
+  const auto targets = pull_away(provider, p0, {0.3, 0.0, 0.0}, 0.15, &begin);
+  ASSERT_GE(targets.size(), 20u);
+  bool stopped = false;
+  for (const Target & t : targets)
+  {
+    if (t.mode == TargetMode::STOPPED)
+    {
+      stopped = true;
+      continue;
+    }
+    EXPECT_TRUE(t.pulling_away);
+    // At most one sample of the hand's motion (0.3 m/s x 5 ms) from where the pull began.
+    EXPECT_LT((t.position - begin.position).norm(), 0.002) << t.position.transpose();
+  }
+  EXPECT_TRUE(stopped);
+  EXPECT_EQ(targets.back().reason, StopReason::RETREAT);
+}
+
+TEST(TargetProvider, WithoutHoldTheTargetFollowsTheHandUntilTheStop)
+{
+  // The default: the position follows the leaving hand for retreat_hold (about 3 cm at 0.3 m/s).
+  TargetSettings s;
+  s.offset = {0.0, 0.0, 0.10};
+  TargetProvider provider{s};
+  Target begin;
+  const auto targets = pull_away(provider, {0.40, 0.0, 0.33}, {0.3, 0.0, 0.0}, 0.09, &begin);
+  EXPECT_EQ(targets.back().mode, TargetMode::TRACKING);
+  EXPECT_GT((targets.back().position - begin.position).norm(), 0.02);
+}
+
+TEST(TargetProvider, AShortPullBackWithHoldFollowsTheHandAgain)
+{
+  // A pull-back shorter than retreat_hold is no stop: the hold ends with it, the target is the
+  // hand's again.
+  TargetSettings s;
+  s.offset = {0.0, 0.0, 0.10};
+  s.hold_while_pulling_away = true;
+  TargetProvider provider{s};
+  const Eigen::Vector3d p0{0.40, 0.0, 0.33};
+  pull_away(provider, p0, {0.3, 0.0, 0.0}, 0.08);
+  const Eigen::Vector3d hand = p0 + Eigen::Vector3d(0.3, 0.0, 0.0) * (0.08 + DT);
+  const Target t = run(provider, 0.2 + 0.09, 0.02, hand, Eigen::Vector3d::Zero(), p0 + s.offset);
+  EXPECT_EQ(t.mode, TargetMode::TRACKING);
+  EXPECT_FALSE(t.pulling_away);
+  EXPECT_LT((t.position - hand).norm(), 1e-6);
+}
+
+TEST(TargetProvider, AHandLeavingWithinTheHoldLeavesTheHeldPointAsTheLastInside)
+{
+  // C2: a hand near the box edge that leaves it before retreat_hold has passed. Outside the box
+  // Follow holds the last goal inside: with the hold, the point where the pull began, near the
+  // arm; without it, the leaving hand's goal at the edge.
+  const auto last_inside = [](bool hold)
+  {
+    TargetSettings s;
+    s.offset = {0.0, 0.0, 0.10};
+    s.hold_while_pulling_away = hold;
+    TargetProvider provider{s};
+    const Eigen::Vector3d p0{0.57, 0.0, 0.33};  // goal point 3 cm inside the far wall (x 0.60)
+    Target begin;
+    const auto targets = pull_away(provider, p0, {1.5, 0.0, 0.0}, 0.1, &begin);
+    Eigen::Vector3d last = begin.position + s.offset;
+    for (const Target & t : targets)
+    {
+      const Eigen::Vector3d goal = t.position + s.offset;
+      if (goal.x() <= s.workspace_max.x())
+      {
+        last = goal;
+      }
+    }
+    return std::make_pair(last, Eigen::Vector3d(begin.position + s.offset));
+  };
+  const auto [held, start] = last_inside(true);
+  EXPECT_LT((held - start).norm(), 0.008) << held.transpose();
+  const auto [followed, start2] = last_inside(false);
+  EXPECT_GT((followed - start2).norm(), 0.02) << followed.transpose();
+}
+
 Target far_step(TargetProvider & provider, const HandState & hand)
 {
   return provider.update(

@@ -36,6 +36,13 @@ struct TargetSettings
   Eigen::Vector3d workspace_reach_center{0.0, 0.0, 0.123};
   double workspace_reach_radius{0.0};
   double freeze_lead{0.10};  ///< s, stop target = gripper + its velocity x this
+  /// From the first sample of a retreat or leaving streak (Target::pulling_away) the target holds
+  /// the position and orientation it had then, instead of following the hand until the stop; a
+  /// streak that ends without a stop gives the hand back at once. Follow then builds up no command
+  /// towards the leaving hand (measured on the robot: 11-17 mm excursion after the stop without
+  /// it), and a hand that leaves the box within retreat_hold leaves the held point, not the edge,
+  /// as the last goal inside. false = follow the hand until the stop (before 23 December).
+  bool hold_while_pulling_away{false};
   /// m, STOPPED or RESUMING with the goal point this far outside the box: back to TRACKING
   /// (Follow holds the arm itself while the goal is outside).
   double release_margin{0.02};
@@ -151,7 +158,8 @@ struct Target
 /// brakes and waits. The orientation is frozen too. A point outside the workspace (the gripper may
 /// be at its edge, e.g. near home) is moved to just inside it: Follow would ignore it and go on to
 /// the last goal inside, the retreating hand's (seen on the robot: 25 cm towards the person).
-/// Until `retreat_hold` has passed the target's position still follows the hand, but
+/// Until `retreat_hold` has passed the target's position still follows the hand (or, with
+/// `hold_while_pulling_away`, holds where it was at the streak's first sample), but
 /// `Target::pulling_away` says that its velocity must not be fed forward: the arm answers with a
 /// delay, so it would carry out that velocity after the target has stopped (measured: 37 mm).
 ///
@@ -227,6 +235,9 @@ private:
   double glide_{0.0};  ///< 0 frozen .. 1 live (RESUMING)
   Eigen::Vector3d frozen_position_{Eigen::Vector3d::Zero()};
   Eigen::Quaterniond frozen_orientation_{Eigen::Quaterniond::Identity()};
+  bool pull_held_{false};  ///< hold_while_pulling_away: the target is held at pull_*_
+  Eigen::Vector3d pull_position_{Eigen::Vector3d::Zero()};
+  Eigen::Quaterniond pull_orientation_{Eigen::Quaterniond::Identity()};
   // v2
   Eigen::Vector3d last_live_{Eigen::Vector3d::Zero()};  ///< live target before smoothing
   Eigen::Vector3d last_velocity_{Eigen::Vector3d::Zero()};

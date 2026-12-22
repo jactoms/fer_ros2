@@ -113,6 +113,11 @@ handover_target:
     leave_horizon: 0.30            # s
     leave_speed: 0.05              # m/s
     freeze_lead: 0.10              # s
+    # From the first sample of a retreat or leaving streak the target holds where it was instead of
+    # following the leaving hand until the stop (retreat_hold); a streak that ends without a stop
+    # gives the hand back. Robot test 23 December (D5): Follow then builds up no command towards the
+    # leaving hand (N4: 11-17 mm excursion after the stop without it). false = as before.
+    hold_while_pulling_away: true
     # Release: stopped and the goal point more than release_margin outside the box: track the
     # live hand again (Follow holds the arm while the goal is outside).
     release_margin: 0.02           # m
