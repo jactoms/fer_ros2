@@ -1,10 +1,21 @@
 """
 The handover on the real FER, stage by stage (NON-DEFAULT setup for the robot).
 
-Starts the robot (fer_ros2_bringup fer_manipulation.launch.py, every argument forwarded,
-hardware:=real by default) and what the chosen stage needs. Nothing moves at start: the arm moves
-only on goals the operator sends. The launch prints them for the stage, and Ctrl+C on a sent goal
-cancels it.
+Starts the robot and what the chosen stage needs. Nothing moves at start: the arm moves only on
+goals the operator sends. The launch prints them for the stage, and Ctrl+C on a sent goal cancels
+it.
+
+The robot is fer_manipulation.launch.py without what the handover never uses (lower CPU load on
+the robot computer), from the same platform launch files, every argument forwarded,
+hardware:=real by default:
+  - fer_ros2_bringup fer_moveit_and_control.launch.py  (hardware, ros2_control, move_group, RViz)
+  - fer_world_model world_model.launch.py              (perception none: no mock objects; the
+                                                        table from fixtures_file)
+  - fer_moveit fer_moveit_motion_server.launch.py      (/motion/*, once the controllers are up)
+  - fer_gripper_server gripper_server.launch.py        (only with gripper_server:=true)
+The controllers are activated as fer_manipulation.launch.py does. Not started: grasp_planner,
+mock_perception. The world model stays: MoveToJoints and MoveToPose plan against its snapshot
+(the table) and are refused without it.
 
     ros2 launch fer_handover handover_robot.launch.py robot_ip:=<FCI address> stage:=B
 
@@ -31,10 +42,15 @@ defaults:
     away; follow_ahead_band:=0 = off, the package default. Cost: after an aborted reach it runs a
     few mm further past the turning point;
   - the workspace box and the speed cap as in the package (no fixed cap);
+  - Follow's TCP pose from the arm joints (follow_tcp_source joints: on the real robot
+    /fer/joint_states, 1 kHz, aged by the robot's read time; the package default is TF, at most
+    20 Hz on the real robot), and handover_target and handover_settled read the same pose, which
+    Follow publishes (gripper_source topic); follow_tcp_source:=tf = TF everywhere, as before;
   - retreat_reference person with person_direction (the package default is base);
   - no tracker-fault injector, anticipation v1, orientation HOLD unless orientation_mode:=full;
   - release_source auto; manual is the fallback if the success detector misfires on the real
-    tracker's noise. The release signal only ends the handover; it does not open the gripper.
+    tracker's noise. The release signal only ends the handover; it does not open the gripper;
+  - grasp_planner and mock_perception not started, gripper_server only with gripper_server:=true.
 
 The motion server parameters are applied to a temporary copy of fer_moveit's parameters; an
 explicit motion_server_params_file is used as it is. robot:=false starts only the stage's own
@@ -55,14 +71,17 @@ from typing import Dict, List
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import (DeclareLaunchArgument, ExecuteProcess, IncludeLaunchDescription,
-                            OpaqueFunction)
+                            OpaqueFunction, RegisterEventHandler)
+from launch.event_handlers import OnProcessExit
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 import launch.logging
 from launch_ros.actions import Node
 import yaml
 
 STAGES = ('A', 'B', 'D', 'E', 'F')
-ROBOT_DEFAULTS = {'hardware': 'real'}
+# Defaults that differ from fer_moveit_and_control.launch.py's: the real robot, and the gripper
+# controller type fer_manipulation.launch.py activates in MuJoCo.
+ROBOT_DEFAULTS = {'hardware': 'real', 'hand_control_type': 'effort'}
 HOME = [0.0, -0.785, 0.0, -2.356, 0.0, 1.571, 0.785]
 MOTION = {
     'follow_shaping_profile': 'conservative',
@@ -87,6 +106,59 @@ def _included_arguments(path: str):
     return source.try_get_launch_description_without_context().get_launch_arguments()
 
 
+def _include(package: str, file: str, arguments: Dict) -> IncludeLaunchDescription:
+    return IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(_share(package, 'launch', file)),
+        launch_arguments=arguments.items())
+
+
+def _robot(robot: Dict, moveit_names: List[str], setup: Dict, warn) -> List:
+    """Return the robot as fer_manipulation.launch.py starts it, without the unused servers."""
+    hardware = robot['hardware']
+    with_gripper = robot['gripper_server'] == 'true'
+    warn('NON-DEFAULT (robot setup): grasp_planner and mock_perception not started, perception '
+         'none' + ('' if with_gripper else '; gripper_server not started (gripper_server:=true)'))
+    setup['robot_launch'] = {'perception': 'none', 'grasp_planner': False,
+                             'gripper_server': with_gripper}
+    server_log_level = robot['server_log_level']
+
+    moveit = _include('fer_ros2_bringup', 'fer_moveit_and_control.launch.py',
+                      {name: robot[name] for name in moveit_names})
+    world_model = _include('fer_world_model', 'world_model.launch.py', {
+        'use_sim_time': str(hardware == 'mujoco').lower(), 'log_level': server_log_level,
+        'perception': 'none', 'params_file': robot['world_model_params_file'],
+        'fixtures_file': robot['fixtures_file']})
+    after_activation = [_include('fer_moveit', 'fer_moveit_motion_server.launch.py', {
+        'hardware': hardware, 'log_level': server_log_level,
+        'params_file': robot['motion_server_params_file'],
+        'command_out_topic': robot['motion_server_command_out_topic']})]
+    if with_gripper:
+        after_activation.append(_include('fer_gripper_server', 'gripper_server.launch.py', {
+            'hardware': hardware, 'log_level': server_log_level,
+            'params_file': robot['gripper_params_file']}))
+
+    # As fer_manipulation.launch.py: once the hardware launch has loaded the controllers inactive,
+    # activate the arm's (and in MuJoCo and mock the gripper's), then start the servers.
+    controllers = [f"{robot['arm_control_type']}_trajectory_controller"]
+    if hardware in ('mujoco', 'mock'):
+        controllers.append(f"gripper_{robot['hand_control_type']}_controller")
+    activate = ExecuteProcess(
+        cmd=['ros2', 'control', 'switch_controllers', '--strict', '--activate', *controllers],
+        output='both')
+
+    def on_inactive_spawner(event, context):
+        if '--inactive' in event.cmd and event.returncode == 0:
+            return [activate]
+        return None
+
+    def on_activation(event, context):
+        return after_activation if event.returncode == 0 else None
+
+    return [moveit, world_model,
+            RegisterEventHandler(OnProcessExit(on_exit=on_inactive_spawner)),
+            RegisterEventHandler(OnProcessExit(target_action=activate, on_exit=on_activation))]
+
+
 def _numbers(name: str, value: str, sizes) -> List[float]:
     """Comma- or space-separated numbers; raise unless their count is one of sizes."""
     items = value.replace(',', ' ').split()
@@ -105,12 +177,21 @@ def _node_params(path: str, node: str) -> Dict:
         return yaml.safe_load(f)[node]['ros__parameters']
 
 
-def _motion_params(setup: Dict, ahead_band: float, warn) -> str:
+def _tcp_params(source: str, hardware: str) -> Dict:
+    """Follow's TCP source; with joints the arm joint topic of the hardware."""
+    if source != 'joints':
+        return {'follow_tcp_source': source}
+    # Real robot: joint_state_broadcaster's own 1 kHz topic (/joint_states is merged at 30 Hz).
+    topic = '/fer/joint_states' if hardware == 'real' else '/joint_states'
+    return {'follow_tcp_source': source, 'follow_joint_topic': topic}
+
+
+def _motion_params(setup: Dict, ahead_band: float, extra: Dict, warn) -> str:
     """fer_moveit's motion server parameters with the robot setup (temporary file)."""
     with open(_share('fer_moveit', 'config', 'fer_moveit_motion_server.yaml')) as f:
         data = yaml.safe_load(f)
     params = data[next(iter(data))]['ros__parameters']
-    for name, value in {**MOTION, 'follow_feedforward_ahead_band': ahead_band}.items():
+    for name, value in {**MOTION, 'follow_feedforward_ahead_band': ahead_band, **extra}.items():
         if params.get(name) != value:
             warn(f'NON-DEFAULT (robot setup): motion server {name} {value!r} '
                  f'(package {params.get(name)!r})')
@@ -145,7 +226,7 @@ def _commands(stage: str, setup: Dict) -> List[str]:
     return lines
 
 
-def launch_setup(context, robot_args):
+def launch_setup(context, robot_args, moveit_names):
     get = context.launch_configurations.get
     logger = launch.logging.get_logger('handover_robot')
     warn = logger.warning
@@ -183,11 +264,9 @@ def launch_setup(context, robot_args):
                  f"server is not applied ({robot['motion_server_params_file']})")
             setup['motion_server'] = {'params_file': robot['motion_server_params_file']}
         else:
-            robot['motion_server_params_file'] = _motion_params(setup, ahead_band, warn)
-        nodes.append(IncludeLaunchDescription(
-            PythonLaunchDescriptionSource(_share('fer_ros2_bringup', 'launch',
-                                                 'fer_manipulation.launch.py')),
-            launch_arguments={k: v for k, v in robot.items() if v != ''}.items()))
+            robot['motion_server_params_file'] = _motion_params(
+                setup, ahead_band, _tcp_params(get('follow_tcp_source'), hardware), warn)
+        nodes += _robot(robot, moveit_names, setup, warn)
     else:
         warn('robot:=false: the robot must be running already; its motion server keeps its own '
              'parameters (package defaults on hardware:=real: conservative, ahead band off, '
@@ -219,10 +298,18 @@ def launch_setup(context, robot_args):
         direction = [float(v) for v in (direction + [0.0])[:3]]
         offset = [0.0, 0.0, setup['offset_z']]
         turns = setup['orientation_mode'] == 'full'  # Follow HOLD does not turn the offset
+        # The gripper as Follow sees it: with follow_tcp_source joints the motion server started
+        # here publishes its TCP pose; a robot started elsewhere may not, so then TF.
+        gripper_source = ('topic' if get('follow_tcp_source') == 'joints' and with_robot
+                          else 'tf')
+        if get('follow_tcp_source') == 'joints' and not with_robot:
+            warn('follow_tcp_source joints with robot:=false: the handover nodes read the gripper '
+                 'from TF (the motion server started elsewhere may not publish its TCP pose)')
         changes = {
             'retreat_reference': (get('retreat_reference'), target.get('retreat_reference')),
             'person_direction': (direction, [float(v) for v in target.get('person_direction')]),
             'release_source': (get('release_source'), settled.get('release_source')),
+            'gripper_source': (gripper_source, target.get('gripper_source')),
         }
         for name, (value, package) in changes.items():
             if value != package:
@@ -241,11 +328,13 @@ def launch_setup(context, robot_args):
                  parameters=[params_file, {'offset': offset, 'offset_turns': turns,
                                            'retreat_reference': get('retreat_reference'),
                                            'person_direction': direction,
-                                           'measurement_topic': get('tracker_topic')}, clock]),
+                                           'measurement_topic': get('tracker_topic'),
+                                           'gripper_source': gripper_source}, clock]),
             Node(package='fer_handover', executable='handover_settled', name='handover_settled',
                  output='both', arguments=log,
                  parameters=[params_file, {'offset': offset, 'offset_turns': turns,
-                                           'release_source': get('release_source')},
+                                           'release_source': get('release_source'),
+                                           'gripper_source': gripper_source},
                              clock]),
         ]
 
@@ -258,14 +347,45 @@ def launch_setup(context, robot_args):
     return nodes
 
 
+def _server_arguments() -> List[DeclareLaunchArgument]:
+    """Return the servers' arguments, named and defaulted as in fer_manipulation.launch.py."""
+    return [
+        DeclareLaunchArgument('server_log_level', default_value='info',
+                              description="Log level of the servers and the stage's nodes "
+                                          "('debug', 'info', 'warn', 'error', 'fatal')."),
+        DeclareLaunchArgument('world_model_params_file',
+                              default_value=_share('fer_world_model', 'config',
+                                                   'world_model.yaml'),
+                              description='World model parameters.'),
+        DeclareLaunchArgument('fixtures_file',
+                              default_value=_share('fer_world_model', 'config', 'fixtures.yaml'),
+                              description="Fixed objects (the table the FER stands on); '' for "
+                                          'none.'),
+        DeclareLaunchArgument('motion_server_params_file', default_value='',
+                              description="Motion server parameters; '' = fer_moveit's with the "
+                                          'robot setup applied.'),
+        DeclareLaunchArgument('motion_server_command_out_topic', default_value='',
+                              description='Joint trajectory topic of Follow '
+                                          "(moveit_servo.command_out_topic); '' keeps the motion "
+                                          'server parameters.'),
+        DeclareLaunchArgument('gripper_server', default_value='false',
+                              choices=['true', 'false'],
+                              description='Also start the gripper server (/gripper/*); the '
+                                          'handover does not use it yet.'),
+        DeclareLaunchArgument('gripper_params_file', default_value='',
+                              description="Gripper server parameters (gripper_server:=true); '' "
+                                          'selects gripper_<hardware>.yaml.'),
+    ]
+
+
 def generate_launch_description() -> LaunchDescription:
-    robot_args = _included_arguments(_share('fer_ros2_bringup', 'launch',
-                                            'fer_manipulation.launch.py'))
-    declared = []
-    for a in robot_args:
-        declared.append(DeclareLaunchArgument(
-            a.name, default_value=ROBOT_DEFAULTS.get(a.name, a.default_value),
-            description=a.description))
+    moveit_args = _included_arguments(_share('fer_ros2_bringup', 'launch',
+                                             'fer_moveit_and_control.launch.py'))
+    robot_args = [DeclareLaunchArgument(a.name,
+                                        default_value=ROBOT_DEFAULTS.get(a.name, a.default_value),
+                                        description=a.description)
+                  for a in moveit_args] + _server_arguments()
+    declared = list(robot_args)
     declared += [
         DeclareLaunchArgument('stage', default_value='A', choices=list(STAGES),
                               description='A home, B static goal, D tracker recording, E '
@@ -286,6 +406,14 @@ def generate_launch_description() -> LaunchDescription:
         DeclareLaunchArgument('offset_z', default_value='0.10',
                               description='Gripper above the hand, m (Follow goal offset; also '
                                           'the target and the success detector).'),
+        DeclareLaunchArgument('follow_tcp_source', default_value='joints',
+                              choices=['tf', 'joints'],
+                              description="Follow's TCP pose: joints (robot setup: forward "
+                                          'kinematics of /fer/joint_states on the real robot, '
+                                          '1 kHz; handover_target and handover_settled read the '
+                                          "same pose, Follow's /motion/tcp_pose) or tf "
+                                          '(robot_state_publisher, the package default). Only '
+                                          'with robot:=true.'),
         DeclareLaunchArgument('follow_ahead_band', default_value='0.03',
                               description='Follow feed-forward only behind the goal, faded out '
                                           'over this much lead, m (robot setup 0.03; 0 = off, '
@@ -312,4 +440,5 @@ def generate_launch_description() -> LaunchDescription:
                               description='Parameters of the fer_handover nodes.'),
     ]
     return LaunchDescription(declared + [
-        OpaqueFunction(function=launch_setup, args=[robot_args])])
+        OpaqueFunction(function=launch_setup,
+                       args=[robot_args, [a.name for a in moveit_args]])])

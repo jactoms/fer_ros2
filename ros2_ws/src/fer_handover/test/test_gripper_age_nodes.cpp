@@ -1,7 +1,9 @@
 // handover_settled and handover_target (the real executables, started by
-// gripper_age_nodes_test.launch.py) against an old gripper pose from TF. This binary publishes the
-// hand (/hand_estimator/odometry, 100 Hz) and the gripper (TF base -> fer_hand_tcp), fresh or
-// stalled (nothing sent: the listeners keep the last pose, which ages as after a lost /tf sample),
+// gripper_age_nodes_test.launch.py) against an old gripper pose. This binary publishes the
+// hand (/hand_estimator/odometry, 100 Hz) and the gripper, fresh or stalled (nothing sent: the
+// nodes keep the last pose, which ages as after a lost sample), on the source the nodes read
+// (environment GRIPPER_SOURCE): TF base -> fer_hand_tcp (tf, default) or the motion server's
+// /motion/tcp_pose (topic), and only there,
 // and stands in for the motion server whose workspace parameters handover_target reads. It also
 // sets handover_settled's offset while it runs, and moves the hand to see which velocity
 // handover_target sends.
@@ -11,11 +13,14 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
 
+#include "geometry_msgs/msg/pose_stamped.hpp"
 #include "geometry_msgs/msg/transform_stamped.hpp"
 #include "nav_msgs/msg/odometry.hpp"
 #include "rclcpp/parameter_client.hpp"
@@ -66,6 +71,12 @@ public:
 
   Driver() : rclcpp::Node("gripper_age_driver"), broadcaster_(*this)
   {
+    const char * source = std::getenv("GRIPPER_SOURCE");
+    gripper_on_topic_ = source != nullptr && std::string(source) == "topic";
+    if (gripper_on_topic_)
+    {
+      gripper_pub_ = create_publisher<geometry_msgs::msg::PoseStamped>("/motion/tcp_pose", 10);
+    }
     hand_pub_ = create_publisher<nav_msgs::msg::Odometry>("/hand_estimator/odometry", 20);
     release_sub_ = create_subscription<std_msgs::msg::Header>(
       "/handover/release", 10,
@@ -163,7 +174,18 @@ private:
       fresh = gripper_fresh_;
     }
     const rclcpp::Time stamp = now();
-    if (fresh)
+    if (fresh && gripper_on_topic_)
+    {
+      geometry_msgs::msg::PoseStamped pose;
+      pose.header.stamp = stamp;
+      pose.header.frame_id = "base";
+      pose.pose.position.x = gripper.x;
+      pose.pose.position.y = gripper.y;
+      pose.pose.position.z = gripper.z;
+      pose.pose.orientation.w = 1.0;
+      gripper_pub_->publish(pose);
+    }
+    else if (fresh)
     {
       geometry_msgs::msg::TransformStamped tf;
       tf.header.stamp = stamp;
@@ -196,6 +218,8 @@ private:
   std::vector<double> releases_;
   std::vector<TargetSample> targets_;
   tf2_ros::TransformBroadcaster broadcaster_;
+  bool gripper_on_topic_{false};  // GRIPPER_SOURCE=topic: /motion/tcp_pose instead of TF
+  rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr gripper_pub_;
   rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr hand_pub_;
   rclcpp::Subscription<std_msgs::msg::Header>::SharedPtr release_sub_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr target_sub_;

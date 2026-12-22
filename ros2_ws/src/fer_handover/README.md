@@ -45,7 +45,16 @@ again"). `measurement_timeout` must lie above the tracker's normal gaps (10 ms a
 ~20 ms measured) and below the estimator's own prediction timeout (robot_localization's
 `sensor_timeout`, 0.1 s), so that no prediction can pass.
 
-**Old gripper pose.** Both nodes read the gripper from TF (`base` → `fer_hand_tcp`). A lookup
+**Gripper source.** Both nodes read the gripper position from `gripper_source`
+(`src/gripper_source.hpp`): `tf` (`base` → `fer_hand_tcp`, the package default; on the real
+robot at most 20 Hz through `joint_state_publisher` and `robot_state_publisher`, measured up to
+60–70 ms old) or `topic` (`gripper_topic`, default `/motion/tcp_pose`: the TCP pose Follow
+publishes with `follow_tcp_source: joints`, the forward kinematics of the 1 kHz joint states,
+stamped when the robot was read), so that the nodes see what Follow steers by.
+`handover_robot.launch.py` sets `topic` with `follow_tcp_source:=joints`, its default. The launch
+test runs for both sources; with `topic` the gripper comes only on the topic.
+
+**Old gripper pose.** With TF, a lookup
 returns the newest pose the listener has, however old, without an error, and a lost DDS sample is
 resent only with the next heartbeat (Fast DDS: 3 s); each listener can be hit on its own. With the
 pose older than `gripper_timeout` (0.1 s, as Follow's `follow_tcp_timeout`; fresh again at half

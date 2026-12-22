@@ -1,4 +1,10 @@
-"""Runs test_gripper_age_nodes against handover_target and handover_settled."""
+"""
+Runs test_gripper_age_nodes against handover_target and handover_settled.
+
+gripper_source:=tf (default) or topic: where both nodes take the gripper from; the binary then
+publishes it only there (TF, or the motion server's /motion/tcp_pose), so a node that looked at the
+other source would see no gripper and every test would fail.
+"""
 import os
 import unittest
 
@@ -19,17 +25,22 @@ def generate_test_description():
     config = PathJoinSubstitution(
         [FindPackageShare('fer_handover'), 'config', 'hand_estimator.yaml'])
     # The binary stands in for the motion server; no raw measurements, so no lost-hand check.
-    overrides = {'workspace_from': '/fake_motion_server', 'measurement_topic': ''}
+    source = LaunchConfiguration('gripper_source')
+    overrides = {'workspace_from': '/fake_motion_server', 'measurement_topic': '',
+                 'gripper_source': source}
     target = Node(package='fer_handover', executable='handover_target', output='screen',
                   parameters=[config, overrides])
     settled = Node(package='fer_handover', executable='handover_settled', output='screen',
-                   parameters=[config])
+                   parameters=[config, {'gripper_source': source}])
     gtest = launch_testing.actions.GTest(
         path=LaunchConfiguration('test_binary'), timeout=100.0, output='screen')
     return LaunchDescription([
         DeclareLaunchArgument('test_binary', description='Path to test_gripper_age_nodes.'),
+        DeclareLaunchArgument('gripper_source', default_value='tf', choices=['tf', 'topic'],
+                              description='Where the nodes and the binary put the gripper.'),
         SetEnvironmentVariable('ROS_DOMAIN_ID', str(1 + os.getpid() % 100)),
         SetEnvironmentVariable('ROS_AUTOMATIC_DISCOVERY_RANGE', 'LOCALHOST'),
+        SetEnvironmentVariable('GRIPPER_SOURCE', source),
         target,
         settled,
         gtest,

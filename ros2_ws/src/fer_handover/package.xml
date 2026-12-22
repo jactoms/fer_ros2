@@ -31,6 +31,8 @@
   <exec_depend>ament_index_python</exec_depend>
   <exec_depend>fer_moveit</exec_depend>  <!-- the motion server whose workspace the target reads -->
   <exec_depend>fer_ros2_bringup</exec_depend>
+  <exec_depend>fer_world_model</exec_depend>  <!-- the robot launch: MoveToJoints plans against it -->
+  <exec_depend>fer_gripper_server</exec_depend>  <!-- the robot launch, gripper_server:=true -->
   <exec_depend>python3-yaml</exec_depend>
   <exec_depend>robot_localization</exec_depend>  <!-- the hand estimator (ekf_node) -->
 

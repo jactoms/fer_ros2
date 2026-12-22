@@ -72,6 +72,11 @@ if(BUILD_TESTING)
   add_launch_test(test/gripper_age_nodes_test.launch.py
     TIMEOUT 120
     ARGS "test_binary:=$<TARGET_FILE:test_gripper_age_nodes>")
+  # The same tests with the gripper from the motion server's TCP pose topic instead of TF.
+  add_launch_test(test/gripper_age_nodes_test.launch.py
+    TARGET test_gripper_age_nodes_topic
+    TIMEOUT 120
+    ARGS "test_binary:=$<TARGET_FILE:test_gripper_age_nodes>" "gripper_source:=topic")
 endif()
 
 ament_export_dependencies(eigen3_cmake_module Eigen3)

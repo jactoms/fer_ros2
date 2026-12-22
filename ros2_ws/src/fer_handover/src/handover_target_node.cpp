@@ -1,8 +1,9 @@
 // handover_target: the frame Follow follows during a handover (anticipation v1, core/target_provider).
 //
 // Reads the estimated hand (<odometry_topic>, nav_msgs/Odometry: pose and velocity under one
-// stamp, the twist in the hand's frame) and the gripper (TF <reference_frame> -> <gripper_frame>;
-// its velocity by finite difference, low-pass), and publishes, stamped with the hand sample's
+// stamp, the twist in the hand's frame) and the gripper (gripper_source: TF <reference_frame> ->
+// <gripper_frame>, or the motion server's TCP pose on <gripper_topic>, see gripper_source.hpp; its
+// velocity by finite difference, low-pass), and publishes, stamped with the hand sample's
 // stamp:
 //   ~/odometry  nav_msgs/Odometry  the target Follow follows (hand blended with the predicted
 //               hand by distance; frozen while the hand retreats), with its velocity: 0 while
@@ -24,7 +25,7 @@
 // while the newest raw measurement is more than measurement_timeout older than the hand sample:
 // an estimator that keeps predicting after the tracker stops (robot_localization) would otherwise
 // keep the target fresh, and Follow would never see a lost hand. Mode changes are logged.
-// An old gripper pose (TF older than gripper_timeout: a lost TF sample is resent only with the
+// An old gripper pose (older than gripper_timeout: a lost TF sample is resent only with the
 // next DDS heartbeat, and the lookup returns the old pose meanwhile) steers neither the blend nor
 // a freeze point: the last target is published again, still and with the new stamp, and the
 // time counts in no rule (TargetProvider::skip()) until the pose is at most half of it old.
@@ -43,6 +44,7 @@
 #include "fer_handover/core/target_provider.hpp"
 #include "geometry_msgs/msg/pose_with_covariance_stamped.hpp"
 #include "geometry_msgs/msg/transform_stamped.hpp"
+#include "gripper_source.hpp"
 #include "nav_msgs/msg/odometry.hpp"
 #include "offset_parameters.hpp"
 #include "rclcpp/parameter_client.hpp"
@@ -123,7 +125,8 @@ public:
     settings_(read_settings()),
     tf_buffer_(get_clock()),
     tf_listener_(tf_buffer_),
-    broadcaster_(*this)
+    broadcaster_(*this),
+    gripper_source_(*this, tf_buffer_, reference_, gripper_frame_)
   {
     if (!(gripper_time_constant_ >= 0.0) || !(target_time_constant_ >= 0.0))
     {
@@ -138,7 +141,7 @@ public:
       RCLCPP_WARN(
         get_logger(),
         "NON-DEFAULT handover_target: gripper_timeout 0, the age check of the gripper pose is "
-        "OFF: an old pose from TF steers the blend and the stop rules");
+        "OFF: an old gripper pose steers the blend and the stop rules");
     }
     measurement_topic_ = declare_parameter("measurement_topic", std::string(""));
     measurement_timeout_ = declare_parameter("measurement_timeout", 0.08);
@@ -177,9 +180,10 @@ public:
       "handover_target: %s -> ~/odometry, TF %s in %s, gripper %s; blend %.2f-%.2f m (horizon "
       "%.2f s, lead <= %.2f m); stop on retreat > %.2f m/s or leaving the workspace within %.2f s "
       "(for %.2f s); offset [%.3f %.3f %.3f] %s; workspace from %s",
-      odometry_topic.c_str(), output_.c_str(), reference_.c_str(), gripper_frame_.c_str(), s.near,
-      s.far, s.horizon, s.max_lead, s.retreat_speed, s.leave_horizon, s.retreat_hold, s.offset.x(),
-      s.offset.y(), s.offset.z(), OffsetParameters::text(offset_.value()), workspace_from_.c_str());
+      odometry_topic.c_str(), output_.c_str(), reference_.c_str(), gripper_source_.text().c_str(),
+      s.near, s.far, s.horizon, s.max_lead, s.retreat_speed, s.leave_horizon, s.retreat_hold,
+      s.offset.x(), s.offset.y(), s.offset.z(), OffsetParameters::text(offset_.value()),
+      workspace_from_.c_str());
     RCLCPP_INFO(
       get_logger(),
       "handover_target v2: reach horizon %s (delay %.2f s, %.2f m/s, <= %.2f s); gate speed "
@@ -326,25 +330,20 @@ private:
       });
   }
 
-  /// Gripper position and velocity from TF, and the pose's age in s (0 for a static
+  /// Gripper position and velocity (gripper_source), and the pose's age in s (0 for a static
   /// transform); false while it is not available.
   bool gripper(Eigen::Vector3d & position, Eigen::Vector3d & velocity, double & age)
   {
-    geometry_msgs::msg::TransformStamped tr;
-    try
-    {
-      tr = tf_buffer_.lookupTransform(reference_, gripper_frame_, tf2::TimePointZero);
-    }
-    catch (const tf2::TransformException & e)
+    Eigen::Vector3d p;
+    double t = 0.0;
+    std::string why;
+    if (!gripper_source_.latest(p, t, why))
     {
       RCLCPP_WARN_THROTTLE(
-        get_logger(), *get_clock(), 2000, "handover_target: no gripper frame yet: %s", e.what());
+        get_logger(), *get_clock(), 2000, "handover_target: no gripper pose yet: %s", why.c_str());
       return false;
     }
-    const double t = rclcpp::Time(tr.header.stamp).seconds();
     age = pose_age(now().seconds(), t);
-    const Eigen::Vector3d p(
-      tr.transform.translation.x, tr.transform.translation.y, tr.transform.translation.z);
     if (gripper_t_ && t > *gripper_t_)
     {
       const double dt = t - *gripper_t_;
@@ -405,9 +404,9 @@ private:
     {
       RCLCPP_WARN(
         get_logger(),
-        "handover_target: gripper pose from TF is %.3f s old (limit %.3f s): the target holds "
+        "handover_target: gripper pose (%s) is %.3f s old (limit %.3f s): the target holds "
         "until it is fresh again",
-        gripper_age, gripper_check_.timeout());
+        gripper_source_.text().c_str(), gripper_age, gripper_check_.timeout());
     }
     else if (gripper_check_.changed())
     {
@@ -561,6 +560,7 @@ private:
   tf2_ros::Buffer tf_buffer_;
   tf2_ros::TransformListener tf_listener_;
   tf2_ros::TransformBroadcaster broadcaster_;
+  GripperSource gripper_source_;  // after tf_buffer_, which it reads
   rclcpp::Publisher<std_msgs::msg::Float64MultiArray>::SharedPtr state_pub_;
   rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr odometry_pub_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr hand_sub_;

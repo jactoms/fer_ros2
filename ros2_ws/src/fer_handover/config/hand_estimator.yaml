@@ -68,7 +68,13 @@ handover_target:
   ros__parameters:
     reference_frame: base
     gripper_frame: fer_hand_tcp
-    # Gripper pose from TF older than this (a lost TF sample is resent only with the next DDS
+    # Gripper position: tf (reference_frame -> gripper_frame, robot_state_publisher; on the real
+    # robot at most 20 Hz) or topic (the motion server's TCP pose on gripper_topic, published with
+    # follow_tcp_source joints from the 1 kHz joint states). handover_robot.launch.py sets topic
+    # with follow_tcp_source:=joints.
+    gripper_source: tf             # tf | topic
+    gripper_topic: /motion/tcp_pose
+    # Gripper pose older than this (a lost TF sample is resent only with the next DDS
     # heartbeat): the last target is published again, still, and the time counts in no stop or
     # resume rule; fresh again at half of it. As Follow's follow_tcp_timeout. 0 = off.
     gripper_timeout: 0.1           # s
@@ -142,7 +148,9 @@ handover_settled:
     # not to Follow's target (frozen during a withdraw).
     reference_frame: base
     gripper_frame: fer_hand_tcp
-    # Gripper pose from TF older than this: it could show the gripper at the hand while it is
+    gripper_source: tf             # tf | topic, as handover_target
+    gripper_topic: /motion/tcp_pose
+    # Gripper pose older than this: it could show the gripper at the hand while it is
     # elsewhere (a false success, the object dropped). No sample counts, the streak starts again
     # once the pose is at most half of it old. As Follow's follow_tcp_timeout. 0 = off.
     gripper_timeout: 0.1           # s
