@@ -78,6 +78,10 @@ protected:
       // test).
       {"follow_tcp_lost_timeout", 0.6},
     });
+    for (const auto & parameter : extra_parameters_)
+    {
+      options.parameter_overrides().push_back(parameter);
+    }
     node_ = std::make_shared<rclcpp::Node>("fer_moveit_motion_server", options);
     fakes_ = std::make_shared<rclcpp::Node>("contract_fakes");
     group_ = node_->create_callback_group(rclcpp::CallbackGroupType::Reentrant);
@@ -98,7 +102,8 @@ protected:
       robot_mode_ = std::make_unique<RobotModeMonitor>(node_, group_);
     }
     server_ = std::make_unique<MotionServer>(
-      node_, *world_model_, *move_group_, robot_mode_.get(), group_, make_streamer_);
+      node_, *world_model_, *move_group_, robot_mode_.get(), group_, make_streamer_,
+      make_kinematics_);
 
     pose_client_ = rclcpp_action::create_client<MoveToPose>(fakes_, "/motion/move_to_pose");
     joints_client_ = rclcpp_action::create_client<MoveToJoints>(fakes_, "/motion/move_to_joints");
@@ -195,7 +200,9 @@ protected:
   std::unique_ptr<MoveGroupClient> move_group_;
   std::unique_ptr<RobotModeMonitor> robot_mode_;
   std::unique_ptr<MotionServer> server_;
-  MotionServer::StreamerFactory make_streamer_;  // empty: /motion/follow is UNSUPPORTED
+  MotionServer::StreamerFactory make_streamer_;      // empty: /motion/follow is UNSUPPORTED
+  MotionServer::KinematicsFactory make_kinematics_;  // empty: only follow_tcp_source tf
+  std::vector<rclcpp::Parameter> extra_parameters_;  // added to the server's overrides by start()
   rclcpp_action::Client<MoveToPose>::SharedPtr pose_client_;
   rclcpp_action::Client<MoveToJoints>::SharedPtr joints_client_;
   rclcpp::Client<CheckReachable>::SharedPtr reachable_client_;

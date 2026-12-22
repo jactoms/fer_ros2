@@ -401,20 +401,24 @@ void MotionServer::follow(
   const bool full = goal.orientation_mode == Follow::Goal::ORIENTATION_FULL;
   const OrientationMode mode = full ? OrientationMode::FULL : OrientationMode::HOLD;
   const Eigen::Matrix3d target_start = target.pose.linear();
-  // The TCP pose from TF must be recent (PoseFreshness), also the one the goal starts from.
+  // The TCP pose (TF or joint states) must be recent (PoseFreshness), also the one the goal
+  // starts from.
   const FreshnessLimits & fresh_limits = follow_tcp_freshness_;
-  const auto tcp_lost = [&fresh_limits](double age)
+  const std::string tcp_source = tcp_source_text();
+  const char * const tcp_hint = tcp_kinematics_ ? "is joint_state_broadcaster publishing it"
+                                                : "is robot_state_publisher running";
+  const auto tcp_lost = [&fresh_limits, &tcp_source, tcp_hint](double age)
   {
-    char text[256];
+    char text[320];
     std::snprintf(
       text, sizeof(text),
-      "TCP pose (TF base -> %s) older than %.2f s for %.1f s (now %.2f s old): is "
-      "robot_state_publisher running, and on the same clock as the motion server?",
-      TCP_FRAME, fresh_limits.timeout, fresh_limits.lost, age);
+      "TCP pose (%s) older than %.2f s for %.1f s (now %.2f s old): %s, and on the same clock as "
+      "the motion server?",
+      tcp_source.c_str(), fresh_limits.timeout, fresh_limits.lost, age, tcp_hint);
     return MotionError(Outcome::EXECUTION_FAILED, text);
   };
   double tcp_stamp = 0.0;
-  Eigen::Isometry3d start = lookup(TCP_FRAME, &tcp_stamp);
+  Eigen::Isometry3d start = tcp_pose(&tcp_stamp);
   const auto fresh_until =
     std::chrono::steady_clock::now() + std::chrono::duration<double>(fresh_limits.lost);
   while (fresh_limits.timeout > 0.0 &&
@@ -429,7 +433,36 @@ void MotionServer::follow(
       throw tcp_lost(pose_age(node_->now().seconds(), tcp_stamp));
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    start = lookup(TCP_FRAME, &tcp_stamp);
+    start = tcp_pose(&tcp_stamp);
+  }
+  if (tcp_kinematics_)
+  {
+    // Check the kinematics against TF once per goal: at rest both agree up to the TF pose's age;
+    // a lasting offset means another robot model or TCP than robot_state_publisher's.
+    try
+    {
+      const Eigen::Isometry3d from_tf = lookup(TCP_FRAME);
+      const double offset = (from_tf.translation() - start.translation()).norm();
+      const double angle = Eigen::AngleAxisd(from_tf.linear().transpose() * start.linear()).angle();
+      if (offset > 0.005 || angle > 0.0175)
+      {
+        RCLCPP_WARN(
+          node_->get_logger(),
+          "follow: the TCP pose from the joint states is %.1f mm and %.2f deg from TF's (arm "
+          "moving, or another robot model or TCP?)",
+          1000.0 * offset, angle * 180.0 / M_PI);
+      }
+      else
+      {
+        RCLCPP_INFO(
+          node_->get_logger(), "follow: TCP pose from the joint states within %.1f mm of TF's",
+          1000.0 * offset);
+      }
+    }
+    catch (const MotionError &)
+    {
+      RCLCPP_INFO(node_->get_logger(), "follow: no TF base -> %s to check the TCP pose", TCP_FRAME);
+    }
   }
   const Eigen::Matrix3d tcp_start = start.linear();
 
@@ -466,13 +499,16 @@ void MotionServer::follow(
   struct TcpAges
   {
     rclcpp::Logger logger;
+    std::string source;
     double max{0.0};
     int stale_spells{0};
     ~TcpAges()
     {
-      RCLCPP_INFO(logger, "follow: TCP pose up to %.3f s old, stale %d time(s)", max, stale_spells);
+      RCLCPP_INFO(
+        logger, "follow: TCP pose up to %.3f s old, stale %d time(s) (%s)", max, stale_spells,
+        source.c_str());
     }
-  } tcp_ages{node_->get_logger()};
+  } tcp_ages{node_->get_logger(), tcp_source};
   Eigen::Vector3d held = start.translation();  // last goal inside the workspace
   bool holding = false;
   while (true)
@@ -533,7 +569,7 @@ void MotionServer::follow(
     const Eigen::Vector3d velocity = feedforward * goal_velocity;
     const Eigen::Vector3d angular_velocity =
       full ? Eigen::Vector3d(feedforward * target.angular_velocity) : Eigen::Vector3d::Zero();
-    const Eigen::Isometry3d tcp = lookup(TCP_FRAME, &tcp_stamp);
+    const Eigen::Isometry3d tcp = tcp_pose(&tcp_stamp);
     const double tcp_age = pose_age(now.seconds(), tcp_stamp);
     tcp_ages.max = std::max(tcp_ages.max, tcp_age);
     const bool was_stale = tcp_fresh.stale();
@@ -550,9 +586,9 @@ void MotionServer::follow(
         ++tcp_ages.stale_spells;
         RCLCPP_WARN(
           node_->get_logger(),
-          "follow: TCP pose from TF is %.3f s old (limit %.3f s): braking, holding until it is "
+          "follow: TCP pose (%s) is %.3f s old (limit %.3f s): braking, holding until it is "
           "fresh again",
-          tcp_age, fresh_limits.timeout);
+          tcp_source.c_str(), tcp_age, fresh_limits.timeout);
       }
       if (tcp_fresh.lost())
       {
@@ -721,10 +757,98 @@ Eigen::Isometry3d MotionServer::lookup(const std::string & frame, double * stamp
   }
 }
 
+Eigen::Isometry3d MotionServer::tcp_pose(double * stamp)
+{
+  if (!tcp_kinematics_)
+  {
+    return lookup(TCP_FRAME, stamp);
+  }
+  std::vector<double> positions;
+  {
+    std::lock_guard<std::mutex> lock(tcp_joint_mutex_);
+    if (!tcp_joint_seen_)
+    {
+      throw MotionError(
+        Outcome::EXECUTION_FAILED,
+        "no arm joint state on '" + follow_joint_topic_ + "' for the TCP pose");
+    }
+    positions = tcp_positions_;
+    if (stamp)
+    {
+      *stamp = tcp_joint_stamp_;
+    }
+  }
+  return tcp_kinematics_(move_group_.joint_names(), positions);
+}
+
+std::string MotionServer::tcp_source_text() const
+{
+  return tcp_kinematics_ ? "joint states on " + follow_joint_topic_
+                         : std::string("TF base -> ") + TCP_FRAME;
+}
+
+void MotionServer::on_tcp_joint_state(const sensor_msgs::msg::JointState::ConstSharedPtr & msg)
+{
+  const auto & names = move_group_.joint_names();
+  std::vector<double> positions;
+  positions.reserve(names.size());
+  for (const auto & name : names)
+  {
+    const auto it = std::find(msg->name.begin(), msg->name.end(), name);
+    if (it == msg->name.end())
+    {
+      return;  // not this arm's joints
+    }
+    positions.push_back(msg->position.at(static_cast<size_t>(it - msg->name.begin())));
+  }
+  // The stamp is when the robot was read. An unstamped state is aged from its arrival instead:
+  // stamp 0 would count as "static, always current" (pose_age) and switch the age check off.
+  rclcpp::Time time(msg->header.stamp, node_->get_clock()->get_clock_type());
+  if (time.nanoseconds() == 0)
+  {
+    time = node_->now();
+  }
+  const double stamp = time.seconds();
+  bool publish = false;
+  {
+    std::lock_guard<std::mutex> lock(tcp_joint_mutex_);
+    // The callback group is reentrant: a state overtaken by a newer one is dropped.
+    if (tcp_joint_seen_ && stamp < tcp_joint_stamp_)
+    {
+      return;
+    }
+    tcp_positions_ = positions;
+    tcp_joint_stamp_ = stamp;
+    tcp_joint_seen_ = true;
+    if (tcp_pose_pub_ && stamp - tcp_pose_published_ >= 1.0 / follow_tcp_pose_rate_ - 1e-6)
+    {
+      tcp_pose_published_ = stamp;
+      publish = true;
+    }
+  }
+  if (publish)
+  {
+    const Eigen::Isometry3d tcp = tcp_kinematics_(names, positions);
+    const Eigen::Quaterniond q(tcp.linear());
+    geometry_msgs::msg::PoseStamped pose;
+    pose.header.stamp = time;
+    pose.header.frame_id = BASE_FRAME;
+    pose.pose.position.x = tcp.translation().x();
+    pose.pose.position.y = tcp.translation().y();
+    pose.pose.position.z = tcp.translation().z();
+    pose.pose.orientation.x = q.x();
+    pose.pose.orientation.y = q.y();
+    pose.pose.orientation.z = q.z();
+    pose.pose.orientation.w = q.w();
+    tcp_pose_pub_->publish(pose);
+  }
+}
+
 MotionServer::MotionServer(
   const rclcpp::Node::SharedPtr & node, WorldModelClient & world_model,
   MoveGroupClient & move_group, const RobotModeMonitor * robot_mode,
-  const rclcpp::CallbackGroup::SharedPtr & group, StreamerFactory make_streamer)
+  const rclcpp::CallbackGroup::SharedPtr & group, StreamerFactory make_streamer,
+  const KinematicsFactory & make_kinematics)
 : node_(node),
   world_model_(world_model),
   move_group_(move_group),
@@ -764,6 +888,11 @@ MotionServer::MotionServer(
     node->declare_parameter("follow_tcp_timeout", 0.1),
     node->declare_parameter("follow_tcp_resume", 0.3),
     node->declare_parameter("follow_tcp_lost_timeout", 5.0)},
+  follow_tcp_source_(node->declare_parameter("follow_tcp_source", std::string("tf"))),
+  follow_joint_topic_(node->declare_parameter("follow_joint_topic", std::string("/joint_states"))),
+  follow_tcp_pose_topic_(
+    node->declare_parameter("follow_tcp_pose_topic", std::string("/motion/tcp_pose"))),
+  follow_tcp_pose_rate_(node->declare_parameter("follow_tcp_pose_rate", 200.0)),
   make_streamer_(std::move(make_streamer)),
   startup_begin_(std::chrono::steady_clock::now())
 {
@@ -823,7 +952,39 @@ MotionServer::MotionServer(
     RCLCPP_WARN(
       node->get_logger(),
       "NON-DEFAULT follow: follow_tcp_timeout 0, the age check of the TCP pose is OFF: an old pose "
-      "from TF keeps the arm moving towards a goal it has already passed");
+      "keeps the arm moving towards a goal it has already passed");
+  }
+  if (follow_tcp_source_ != "tf" && follow_tcp_source_ != "joints")
+  {
+    throw std::invalid_argument(
+      "follow_tcp_source must be 'tf' or 'joints', got '" + follow_tcp_source_ + "'");
+  }
+  if (follow_tcp_source_ == "joints")
+  {
+    if (!make_kinematics)
+    {
+      throw std::invalid_argument(
+        "follow_tcp_source 'joints' needs the forward kinematics of the robot model, and this "
+        "server was given none");
+    }
+    if (follow_joint_topic_.empty())
+    {
+      throw std::invalid_argument("follow_joint_topic must name a sensor_msgs/JointState topic");
+    }
+    if (!(follow_tcp_pose_rate_ >= 0.0) || !std::isfinite(follow_tcp_pose_rate_))
+    {
+      throw std::invalid_argument("follow_tcp_pose_rate must be >= 0 (Hz, 0 = not published)");
+    }
+    tcp_kinematics_ = make_kinematics();
+    RCLCPP_WARN(
+      node->get_logger(),
+      "NON-DEFAULT follow: TCP pose by forward kinematics of the arm joints on '%s', aged by their "
+      "stamps (package default: TF base -> %s)",
+      follow_joint_topic_.c_str(), TCP_FRAME);
+  }
+  else
+  {
+    RCLCPP_INFO(node->get_logger(), "follow: TCP pose from TF base -> %s", TCP_FRAME);
   }
 
   tf_buffer_ = std::make_shared<tf2_ros::Buffer>(node->get_clock());
@@ -835,6 +996,24 @@ MotionServer::MotionServer(
     "/joint_states", rclcpp::QoS(10),
     [this](const sensor_msgs::msg::JointState::ConstSharedPtr & msg) { on_joint_state(msg); },
     options);
+  if (tcp_kinematics_)
+  {
+    // The same pose for the handover nodes and tools, so that all see what Follow steers by.
+    // Reliable, so that reliable and best-effort readers both connect.
+    if (follow_tcp_pose_rate_ > 0.0 && !follow_tcp_pose_topic_.empty())
+    {
+      tcp_pose_pub_ = node->create_publisher<geometry_msgs::msg::PoseStamped>(
+        follow_tcp_pose_topic_, rclcpp::QoS(10));
+      RCLCPP_INFO(
+        node->get_logger(), "follow: TCP pose published on '%s' at up to %.0f Hz",
+        follow_tcp_pose_topic_.c_str(), follow_tcp_pose_rate_);
+    }
+    // Only the newest state counts: best effort, as a sensor stream (on the real robot 1 kHz).
+    tcp_joint_sub_ = node->create_subscription<sensor_msgs::msg::JointState>(
+      follow_joint_topic_, rclcpp::SensorDataQoS(),
+      [this](const sensor_msgs::msg::JointState::ConstSharedPtr & msg) { on_tcp_joint_state(msg); },
+      options);
+  }
 
   pose_server_ = create_action<MoveToPose>("/motion/move_to_pose");
   joints_server_ = create_action<MoveToJoints>("/motion/move_to_joints");

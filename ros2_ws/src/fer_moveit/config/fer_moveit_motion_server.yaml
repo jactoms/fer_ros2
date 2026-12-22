@@ -81,6 +81,17 @@ fer_moveit_motion_server:
     follow_tcp_timeout: 0.1             # s
     follow_tcp_resume: 0.3              # s
     follow_tcp_lost_timeout: 5.0        # s
+    # Where Follow takes the TCP pose from. tf: TF base -> fer_hand_tcp (robot_state_publisher; on
+    # the real robot at most 20 Hz, measured up to 60-70 ms old). joints: forward kinematics of
+    # the robot model on the arm joints of follow_joint_topic, aged by their stamps (on the real
+    # robot /fer/joint_states, 1 kHz, the time the robot was read); every goal compares it with TF
+    # once at its start.
+    follow_tcp_source: tf               # tf | joints
+    follow_joint_topic: /joint_states   # sensor_msgs/JointState with the arm joints (joints only)
+    # joints only: the same pose as geometry_msgs/PoseStamped in base, stamped like the joint
+    # state, for the handover nodes (gripper_source topic) and tools; 0 = not published.
+    follow_tcp_pose_topic: /motion/tcp_pose
+    follow_tcp_pose_rate: 200.0         # Hz, at most
 
     # /motion/follow: jerk-limited shaping of Servo's joint command (Ruckig, core/joint_shaper).
     # Every 10 ms command stays within these limits; one value per joint, fer_joint1..7.

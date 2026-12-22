@@ -5,7 +5,9 @@
 // watchdog ends a goal that commands a motion after 1.3 s (contract_fixture.hpp). With
 // moving_tcp_ the TCP is republished at 100 Hz with fresh stamps instead (as
 // robot_state_publisher does) until freeze_tcp_; a TCP pose older than follow_tcp_timeout (0.1 s)
-// for 0.6 s ends a goal.
+// for 0.6 s ends a goal. With tcp_from_joints_ the server takes the TCP from the arm joints on
+// /fer/joint_states (ArmJointTopic) by a fake forward kinematics (TCP x = 0.3 + 0.1 * joint 1) and
+// the TF frame fer_hand_tcp is put at x 0.0, where the server must not look.
 // Each feedback status (Feedback::STATUS_*) is checked where the test produces it.
 
 #include <gtest/gtest.h>
@@ -15,11 +17,14 @@
 #include <cmath>
 #include <future>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "contract_fixture.hpp"
 #include "fer_interfaces/action/follow.hpp"
+#include "geometry_msgs/msg/pose_stamped.hpp"
 #include "nav_msgs/msg/odometry.hpp"
 #include "tf2_ros/buffer.hpp"
 #include "tf2_ros/transform_broadcaster.hpp"
@@ -90,6 +95,57 @@ private:
   rclcpp::TimerBase::SharedPtr timer_;
 };
 
+/// The arm joints on \p topic at 100 Hz, arm only, like joint_state_broadcaster's
+/// /fer/joint_states on the real robot: joint 1 at q1, the others 0, stamped age s before now.
+/// frozen stops it.
+class ArmJointTopic
+{
+public:
+  ArmJointTopic(const rclcpp::Node::SharedPtr & node, const std::string & topic)
+  {
+    publisher_ = node->create_publisher<sensor_msgs::msg::JointState>(topic, 10);
+    timer_ = node->create_wall_timer(
+      std::chrono::milliseconds(10),
+      [this, node]
+      {
+        if (frozen)
+        {
+          return;
+        }
+        sensor_msgs::msg::JointState msg;
+        msg.header.stamp = node->now() - rclcpp::Duration::from_seconds(age.load());
+        msg.name = arm_joints();
+        msg.position.assign(msg.name.size(), 0.0);
+        msg.position[0] = q1;
+        publisher_->publish(msg);
+      });
+  }
+
+  std::atomic<double> q1{0.0};   // rad
+  std::atomic<double> age{0.0};  // s
+  std::atomic<bool> frozen{false};
+
+private:
+  rclcpp::Publisher<sensor_msgs::msg::JointState>::SharedPtr publisher_;
+  rclcpp::TimerBase::SharedPtr timer_;
+};
+
+/// Fake forward kinematics for the tests: TCP at x = 0.3 + 0.1 * fer_joint1, y 0, z 0.5, not turned.
+inline Eigen::Isometry3d fake_kinematics(
+  const std::vector<std::string> & names, const std::vector<double> & positions)
+{
+  Eigen::Isometry3d tcp = Eigen::Isometry3d::Identity();
+  tcp.translation() = Eigen::Vector3d(0.3, 0.0, 0.5);
+  for (size_t i = 0; i < names.size(); ++i)
+  {
+    if (names[i] == "fer_joint1")
+    {
+      tcp.translation().x() += 0.1 * positions.at(i);
+    }
+  }
+  return tcp;
+}
+
 class FollowContract : public Contract
 {
 protected:
@@ -108,8 +164,21 @@ protected:
         return streamer;
       };
     }
+    if (tcp_from_joints_)
+    {
+      extra_parameters_.emplace_back("follow_tcp_source", "joints");
+      extra_parameters_.emplace_back("follow_joint_topic", "/fer/joint_states");
+      make_kinematics_ = [] { return MotionServer::TcpKinematics(fake_kinematics); };
+    }
     ASSERT_NO_FATAL_FAILURE(start());
-    if (moving_tcp_)
+    if (tcp_from_joints_)
+    {
+      joints_ = std::make_unique<ArmJointTopic>(fakes_, "/fer/joint_states");
+      // TF says x 0.0: a server that still looked there would command 0.8 m/s, not 0.2.
+      frames_ = std::make_shared<tf2_ros::StaticTransformBroadcaster>(fakes_);
+      frames_->sendTransform(frame(fakes_, "fer_hand_tcp", 0.0, 0.0, 0.5));
+    }
+    else if (moving_tcp_)
     {
       tcp_broadcaster_ = std::make_shared<tf2_ros::TransformBroadcaster>(fakes_);
       tcp_timer_ = fakes_->create_wall_timer(
@@ -201,6 +270,8 @@ protected:
 
   double goal_yaw_{0.0};
   bool moving_tcp_{false};
+  bool tcp_from_joints_{false};
+  std::unique_ptr<ArmJointTopic> joints_;  // with tcp_from_joints_
   std::atomic<bool> freeze_tcp_{false};
   std::shared_ptr<tf2_ros::TransformBroadcaster> tcp_broadcaster_;
   rclcpp::TimerBase::SharedPtr tcp_timer_;
@@ -720,6 +791,139 @@ TEST_F(FollowContract, GoalStartsOnlyFromAFreshTcpPose)
   EXPECT_EQ(stale.result->outcome.code, Outcome::EXECUTION_FAILED);
   EXPECT_NE(stale.result->outcome.message.find("TCP pose"), std::string::npos);
   EXPECT_EQ(starts(), 1);
+}
+
+TEST_F(FollowContract, TcpFromTheJointStatesSteersByForwardKinematics)
+{
+  tcp_from_joints_ = true;
+  start_follow();
+  auto handle = send_follow(follow_goal());
+  auto result = follow_client_->async_get_result(handle);
+  ASSERT_TRUE(streaming(20));
+  // The kinematics puts the TCP at x 0.3 (joint 1 at 0), 10 cm before /goal: 2.0 1/s x 0.1 m.
+  // TF puts it at x 0.0, which would give 0.8 m/s.
+  EXPECT_NEAR(streamer_.load()->last_twist()(0), 0.2, 1e-6);
+
+  // The joints move the TCP to x 0.35: the command follows them.
+  joints_->q1 = 0.5;
+  ASSERT_TRUE(
+    wait_until([this] { return std::abs(streamer_.load()->last_twist()(0) - 0.1) < 1e-6; }));
+
+  follow_client_->async_cancel_goal(handle);
+  ASSERT_TRUE(wait(result));
+  EXPECT_EQ(result.get().result->outcome.code, Outcome::CANCELLED);
+}
+
+TEST_F(FollowContract, TcpAgeComesFromTheJointStateStamps)
+{
+  tcp_from_joints_ = true;
+  start_follow();
+  auto handle = send_follow(follow_goal());
+  auto result = follow_client_->async_get_result(handle);
+  ASSERT_TRUE(streaming(10));
+
+  // The joint states keep arriving, but they were measured 0.15 s ago: older than
+  // follow_tcp_timeout (0.1 s). The arm brakes and holds; no more commands from the follow law.
+  joints_->age = 0.15;
+  ASSERT_TRUE(wait_until([this] { return status_.load() == Feedback::STATUS_TCP_STALE; }));
+  const int halts_then = halts();
+  const int steps_then = steps();
+  std::this_thread::sleep_for(150ms);
+  EXPECT_GT(halts(), halts_then);
+  EXPECT_EQ(steps(), steps_then);
+  ASSERT_EQ(result.wait_for(0s), std::future_status::timeout);  // holding, not ended
+
+  // Fresh stamps again: following resumes.
+  joints_->age = 0.0;
+  ASSERT_TRUE(wait_until([this] { return status_.load() == Feedback::STATUS_TRACKING; }));
+  ASSERT_TRUE(wait_until([this, steps_then] { return steps() > steps_then; }));
+
+  follow_client_->async_cancel_goal(handle);
+  ASSERT_TRUE(wait(result));
+  EXPECT_EQ(result.get().result->outcome.code, Outcome::CANCELLED);
+}
+
+TEST_F(FollowContract, JointStatesThatStopEndTheGoalNamingTheirTopic)
+{
+  tcp_from_joints_ = true;
+  start_follow();
+  auto handle = send_follow(follow_goal());
+  auto result = follow_client_->async_get_result(handle);
+  ASSERT_TRUE(streaming(10));
+
+  joints_->frozen = true;
+  ASSERT_TRUE(wait(result));
+  // Stale after 0.1 s, ended 0.6 s later (follow_tcp_lost_timeout of the fixture).
+  EXPECT_TRUE(saw(Feedback::STATUS_TCP_STALE));
+  EXPECT_EQ(result.get().result->outcome.code, Outcome::EXECUTION_FAILED);
+  const std::string & message = result.get().result->outcome.message;
+  EXPECT_NE(message.find("TCP pose"), std::string::npos) << message;
+  EXPECT_NE(message.find("/fer/joint_states"), std::string::npos) << message;
+  EXPECT_GE(halts(), 1);
+}
+
+TEST_F(FollowContract, TcpPoseIsPublishedFromTheJointStatesAtMostAtItsRate)
+{
+  tcp_from_joints_ = true;
+  extra_parameters_.emplace_back("follow_tcp_pose_rate", 50.0);  // the joints come at 100 Hz
+  start_follow();
+  std::mutex mutex;
+  std::vector<geometry_msgs::msg::PoseStamped> poses;
+  auto subscription = fakes_->create_subscription<geometry_msgs::msg::PoseStamped>(
+    "/motion/tcp_pose", rclcpp::SensorDataQoS(),
+    [&mutex, &poses](geometry_msgs::msg::PoseStamped::ConstSharedPtr msg)
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      poses.push_back(*msg);
+    });
+  joints_->q1 = 0.5;    // kinematics: x 0.35
+  joints_->age = 0.05;  // measured 50 ms before it is sent
+  std::this_thread::sleep_for(300ms);
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    poses.clear();
+  }
+  std::this_thread::sleep_for(1s);
+  std::lock_guard<std::mutex> lock(mutex);
+  // 50 Hz of the 100 Hz joint states, without a Follow goal.
+  EXPECT_GE(poses.size(), 35u);
+  EXPECT_LE(poses.size(), 60u);
+  ASSERT_FALSE(poses.empty());
+  const auto & last = poses.back();
+  EXPECT_EQ(last.header.frame_id, "base");
+  EXPECT_NEAR(last.pose.position.x, 0.35, 1e-9);
+  EXPECT_NEAR(last.pose.position.z, 0.5, 1e-9);
+  EXPECT_NEAR(last.pose.orientation.w, 1.0, 1e-9);
+  // Stamped like the joint state: when the robot was read, not when the pose was sent.
+  const double age = (fakes_->now() - rclcpp::Time(last.header.stamp)).seconds();
+  EXPECT_GE(age, 0.045);
+  EXPECT_LT(age, 0.2);
+}
+
+TEST_F(FollowContract, TcpSourceIsCheckedAtStartup)
+{
+  rclcpp::init(0, nullptr);
+  const auto server_with = [](
+                             const std::string & name, const std::string & source,
+                             MotionServer::KinematicsFactory make_kinematics, double rate = 200.0)
+  {
+    rclcpp::NodeOptions options;
+    options.parameter_overrides({{"follow_tcp_source", source}, {"follow_tcp_pose_rate", rate}});
+    auto node = std::make_shared<rclcpp::Node>(name, options);
+    auto group = node->create_callback_group(rclcpp::CallbackGroupType::Reentrant);
+    WorldModelClient world_model(node, group);
+    MoveGroupClient move_group(node, group);
+    MotionServer server(node, world_model, move_group, nullptr, group, {}, make_kinematics);
+  };
+  const MotionServer::KinematicsFactory fake = []
+  { return MotionServer::TcpKinematics(fake_kinematics); };
+
+  EXPECT_THROW(server_with("unknown_source", "encoders", fake), std::invalid_argument);
+  // joints, but the server was given no robot model to compute the TCP with.
+  EXPECT_THROW(server_with("joints_without_model", "joints", {}), std::invalid_argument);
+  EXPECT_THROW(server_with("negative_rate", "joints", fake, -1.0), std::invalid_argument);
+  EXPECT_NO_THROW(server_with("joints_with_model", "joints", fake));
+  EXPECT_NO_THROW(server_with("tf_default", "tf", {}));
 }
 
 }  // namespace fer_moveit

@@ -6,6 +6,7 @@
 #include "fer_moveit/adapters/move_group_client.hpp"
 #include "fer_moveit/adapters/robot_mode_monitor.hpp"
 #include "fer_moveit/adapters/servo_streamer.hpp"
+#include "fer_moveit/adapters/tcp_kinematics.hpp"
 #include "fer_moveit/adapters/world_model_client.hpp"
 #include "fer_moveit/motion_server.hpp"
 #include "rclcpp/rclcpp.hpp"
@@ -48,8 +49,13 @@ int main(int argc, char ** argv)
   {
     make_streamer = [node] { return std::make_unique<fer_moveit::ServoStreamer>(node); };
   }
+  // Forward kinematics of the robot model, for Follow's TCP pose with follow_tcp_source "joints"
+  // (created only then).
+  const fer_moveit::MotionServer::KinematicsFactory make_kinematics = [node]
+  { return fer_moveit::make_tcp_kinematics(node, "base", "fer_hand_tcp"); };
   fer_moveit::MotionServer server(
-    node, world_model, move_group, robot_mode.get(), group, std::move(make_streamer));
+    node, world_model, move_group, robot_mode.get(), group, std::move(make_streamer),
+    make_kinematics);
 
   rclcpp::executors::MultiThreadedExecutor executor(rclcpp::ExecutorOptions(), 4);
   executor.add_node(node);

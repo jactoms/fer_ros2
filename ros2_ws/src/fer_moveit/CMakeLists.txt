@@ -56,6 +56,7 @@ add_library(motion_server STATIC
   src/adapters/world_model_client.cpp
   src/adapters/move_group_client.cpp
   src/adapters/servo_streamer.cpp
+  src/adapters/tcp_kinematics.cpp
   src/motion_server.cpp
 )
 set_target_properties(motion_server PROPERTIES POSITION_INDEPENDENT_CODE ON)

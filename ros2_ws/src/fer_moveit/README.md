@@ -227,6 +227,13 @@ why the arm is not approaching reads `status`, not its own copy of the workspace
    so the gap of the stale spell is not corrected at once. Old for `follow_tcp_lost_timeout`
    without a break: `EXECUTION_FAILED`. The goal also starts only from a fresh pose. Each goal
    logs at its end its largest TCP pose age and how often it was stale.
+   With `follow_tcp_source: joints` the pose comes instead from the forward kinematics of the
+   robot model (`adapters/tcp_kinematics`, the model move_group and Servo get) on the arm joints
+   of `follow_joint_topic`, aged by that joint state's stamp: on the real robot
+   `/fer/joint_states`, which `joint_state_broadcaster` stamps at 1 kHz when it reads the robot,
+   while TF runs behind `joint_state_publisher` (30 Hz) and `robot_state_publisher` (at most
+   20 Hz) and was measured up to 60–70 ms old. The same age check applies; each goal compares the
+   two poses once at its start and warns above 5 mm or 1°.
 4. TCP velocity v = v_goal + `follow_gain` × (goal − TCP) (`core/follow_law`), capped at
    `follow_max_speed` only if that is set (> 0; default no cap: the joint limits of the shaping
    profile limit the motion). With an approach acceleration a > 0 (`follow_approach_acceleration`,
@@ -369,6 +376,7 @@ Follow (`/motion/follow`):
 | `follow_halt_timeout` | 1.0 s | halt watchdog |
 | `follow_stall_window`, `follow_stall_min_speed`, `follow_stall_ratio`, `follow_stall_timeout` | 0.5 s, 0.03 m/s, 0.2, 1.5 s | stall watchdog |
 | `follow_tcp_timeout`, `follow_tcp_resume`, `follow_tcp_lost_timeout` | 0.1 s, 0.3 s, 5.0 s | old TCP pose (step 3): brake and hold above the timeout, fresh again at half of it, ramp back in over `resume`, end after `lost`; timeout 0 = off (the server warns `NON-DEFAULT`). In MuJoCo the pose was normally 27 ms old (99 %: 57 ms); measure again on the robot. On two machines the clocks must be synchronised |
+| `follow_tcp_source`, `follow_joint_topic` | `tf`, `/joint_states` | where the TCP pose comes from (step 3): `tf` (`base` → `fer_hand_tcp`) or `joints` (forward kinematics of the arm joints on `follow_joint_topic`; on the real robot `/fer/joint_states`). Anything else, or `joints` without a robot model, fails at startup |
 | `follow_shaping_profile` | `conservative` | profile name, or `off`; used on the real robot and whenever the next one does not apply |
 | `follow_shaping_profile_mujoco` | `max_sim90` | profile with `hardware:=mujoco`; '' = `follow_shaping_profile` there too |
 | `follow_shaping.<profile>.max_velocity`, `.max_acceleration`, `.max_jerk` | see the YAML | 7 values each, `fer_joint1..7` |
