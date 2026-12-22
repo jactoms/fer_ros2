@@ -7,14 +7,16 @@ Needs the robot stack with the motion server and effort_trajectory_controller ac
     ros2 launch fer_handover handover_robot.launch.py stage:=A hardware:=mujoco
 Per condition (every amplitude with every speed_scaling):
   1. home (MoveToJoints, unless --no-home);
-  2. start a bag of the target, Follow's joint command, the controller state and the TCP pose;
-  3. Follow the target (published here: nav_msgs/Odometry, stamped, zero velocity) at its centre
+  2. Follow the target (published here: nav_msgs/Odometry, stamped, zero velocity) at its centre
      until the TCP has settled;
+  3. start a bag of the target, Follow's joint command, the controller state and the TCP pose;
   4. step the target --steps times, centre -> +amplitude -> centre -> -amplitude ..., each held
      --hold s;
   5. cancel Follow, stop the bag, analyse it (analyze_follow_delay.py).
 Everything goes to <out>/<date>_<time>_<hardware>[_<label>]/: one bag per condition and run.json
 (setup, motion server parameters, per-step and median delays), written after every condition.
+<out> defaults to the experiments repository, ~/data/fer_handover_experiments/results/<hardware>/
+follow_delay (results/real/ is in its git, the bags through Git LFS; results/mujoco/ is not).
 compare_follow_delay.py relates runs, e.g. the robot and MuJoCo.
 
 The hardware comes from the motion server's parameters; in MuJoCo this node runs on the
@@ -49,6 +51,7 @@ from rclpy.parameter import Parameter
 from rclpy.signals import SignalHandlerOptions
 
 SERVER = '/fer_moveit_motion_server'
+OUT_DEFAULT = '~/data/fer_handover_experiments/results/{hardware}/follow_delay'
 HOME = [0.0, -0.785, 0.0, -2.356, 0.0, 1.571, 0.785]
 AXES = {'x': 0, 'y': 1, 'z': 2}
 PATTERN = (0.0, 1.0, 0.0, -1.0)  # target offset per step, in amplitudes
@@ -275,7 +278,8 @@ def parse():
     p.add_argument('--offset-z', type=float, default=0.10, help='Follow goal offset z, m')
     p.add_argument('--home-speed-scaling', type=float, default=0.1)
     p.add_argument('--no-home', action='store_true', help='do not home before each condition')
-    p.add_argument('--out', default=os.path.expanduser('~/data/follow_delay'))
+    p.add_argument('--out', default='',
+                   help=f'output folder; default {OUT_DEFAULT.format(hardware="<hardware>")}')
     p.add_argument('--label', default='', help='appended to the run folder name')
     p.add_argument('--yes', action='store_true', help='real robot: do not ask before moving')
     args = p.parse_args()
@@ -290,6 +294,14 @@ def parse():
     return args
 
 
+def shaping_profile(params, hardware):
+    """Return the Follow shaping profile the motion server uses on this hardware."""
+    mujoco_profile = params.get('follow_shaping_profile_mujoco') or ''
+    if hardware == 'mujoco' and mujoco_profile:
+        return mujoco_profile
+    return params.get('follow_shaping_profile')
+
+
 def run(node, args):
     params = node.server_parameters()
     hardware = params['hardware']
@@ -302,32 +314,28 @@ def run(node, args):
             if time.monotonic() > end:
                 raise Aborted('hardware mujoco, but no /clock')
             time.sleep(0.05)
-    mujoco_profile = params.get('follow_shaping_profile_mujoco') or ''
-    profile = (mujoco_profile if hardware == 'mujoco' and mujoco_profile
-               else params.get('follow_shaping_profile'))
-    command = params.get('moveit_servo.command_out_topic') or analysis.COMMAND
-    tcp = params.get('follow_tcp_pose_topic') or analysis.TCP
     axis = AXES[args.axis]
     check_workspace(params, args.center, axis, args.amplitudes, args.offset_z)
     node.wait_for_servers()
 
     conditions = [(a, s) for a in args.amplitudes for s in args.speed_scalings]
     stamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
-    folder = os.path.join(args.out, f'{stamp}_{hardware}' + (f'_{args.label}' if args.label
-                                                             else ''))
-    print(f'hardware {hardware}, shaping profile {profile}, follow_stop_delay '
-          f"{params.get('follow_stop_delay')} s, TCP source {params.get('follow_tcp_source')}")
+    out = args.out or os.path.expanduser(OUT_DEFAULT.format(hardware=hardware))
+    folder = os.path.join(out, f'{stamp}_{hardware}' + (f'_{args.label}' if args.label else ''))
+    print(f"hardware {hardware}, follow_stop_delay {params.get('follow_stop_delay')} s, TCP "
+          f"source {params.get('follow_tcp_source')} (profile and Servo settings: once Follow "
+          'runs)')
     print(f'{len(conditions)} condition(s) (amplitude m, speed_scaling): {conditions}; '
           f'{args.steps} steps of {args.hold} s along {args.axis} around {args.center}; '
           f'output {folder}')
     if hardware == 'real' and not args.yes:
         if input('The real robot will move. Type yes to start: ').strip() != 'yes':
             raise Aborted('not started')
-    os.makedirs(folder)
+    os.makedirs(folder)  # parents too: results/<hardware>/follow_delay may not exist yet
 
-    record = {'hardware': hardware, 'profile': profile, 'started': stamp, 'label': args.label,
+    record = {'hardware': hardware, 'profile': None, 'started': stamp, 'label': args.label,
               'args': vars(args), 'motion_server': params, 'conditions': []}
-    topics = [analysis.TARGET, command, analysis.STATE, tcp]
+    command, tcp = analysis.COMMAND, analysis.TCP
     center = list(args.center)
     node.set_target(center)
     try:
@@ -342,11 +350,23 @@ def run(node, args):
                 if not args.no_home:
                     print('home')
                     node.home(args.home_speed_scaling)
-                bag = start_bag(os.path.join(folder, entry['bag']), topics)
                 node.start_follow(speed, args.offset_z)
                 entry['settled'] = node.settle()
                 print('settled' if entry['settled'] else
                       f'not settled within {SETTLE_TIMEOUT} s (distance {node.distance:.4f} m)')
+                if record['profile'] is None:
+                    # The motion server declares the profile and moveit_servo.* only when it
+                    # builds its streamer, on the first Follow goal: read them again now.
+                    params = node.server_parameters()
+                    record['motion_server'] = params
+                    record['profile'] = shaping_profile(params, hardware)
+                    command = params.get('moveit_servo.command_out_topic') or analysis.COMMAND
+                    tcp = params.get('follow_tcp_pose_topic') or analysis.TCP
+                    latency = params.get('moveit_servo.max_expected_latency')
+                    print(f"shaping profile {record['profile']}, Servo max_expected_latency "
+                          f'{latency} s, command {command}')
+                bag = start_bag(os.path.join(folder, entry['bag']),
+                                [analysis.TARGET, command, analysis.STATE, tcp])
                 node.statuses.clear()
                 for n in range(1, args.steps + 1):
                     position = list(center)
