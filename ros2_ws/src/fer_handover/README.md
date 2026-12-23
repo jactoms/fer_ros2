@@ -107,12 +107,24 @@ and d = |g − gripper|.
   for `retreat_hold` (0.1 s) — *retreat* — or g predicted `leave_horizon` (0.3 s) ahead is outside
   the workspace box while it moves away faster than `leave_speed` — *leaving*. The target freezes
   so that g lies at gripper + gripper velocity·`freeze_lead`, about where the arm comes to rest:
-  the arm brakes and waits (stop-safe Follow keeps it from running past). That point is kept 5 mm
+  the arm brakes and waits (stop-safe Follow keeps it from running past). `freeze_lead` is 0.28 s
+  in `config/hand_estimator.yaml` (C++ default 0.10), the arm's measured stopping time (W1 on the
+  robot: 44.5 mm at 155 mm/s, 48 mm at 175 mm/s): with 0.10 the goal lay 16 mm ahead in W1 and the
+  arm, braking to 45 mm, drove 29 mm back to it; with 0.28 it rests where it stops, the same largest
+  excursion and no way back (robot, 23 December). It then rests about 3 cm further along its motion;
+  slow stops (5-9 mm/s, N4, C5) barely change. That point is kept 5 mm
   inside the workspace: Follow ignores a goal outside it and would go on to the last one inside, the
   retreating hand's (on the robot 25 cm towards the person, W1 with the gripper at the box top). From the first sample of
-  either rule on, before `retreat_hold` has passed, the target's velocity is 0 while its position
-  still follows the hand: the arm answers with a delay and would carry out that velocity after the
-  stop (on the robot 37 mm away from the frozen goal and back, N4 at speed 0.2, before this rule).
+  either rule on, before `retreat_hold` has passed, the target's velocity is 0: the arm answers
+  with a delay and would carry out that velocity after the stop (on the robot 37 mm away from the
+  frozen goal and back, N4 at speed 0.2, before this rule). With `hold_while_pulling_away` (true
+  in `config/hand_estimator.yaml`, C++ default false) its position holds too, where the streak
+  began, instead of following the leaving hand for those 0.1 s: Follow builds up no command
+  towards it (robot, 23 December: drift after the stop N4 16.5 → 7.3 mm, C5 11.9 → 4.2 mm). A
+  streak that ends without a stop (a short pull-back) gives the live hand back; a hand that leaves
+  the box during the hold leaves the held point as the last one inside. Without it the position
+  follows the hand until the stop. After such a still phase the node starts its velocity
+  estimate afresh: the jump back to the live hand gives no velocity.
 - **Resume**: g inside the box and no more than `resume_distance` (1 cm) further from the base
   axis than the closest it has been, for `resume_hold` (0.3 s) — the hand holds still or comes
   back (positions, not the velocity estimate, whose noise at rest is ±0.05 m/s): the target glides from the frozen pose to the live one at
@@ -241,7 +253,10 @@ the robot; `hardware:=mujoco` rehearses a stage in the simulation.
 
 `test_target_provider` (blend far / between / near, lead cap, hysteresis, blend rate, no stop on a
 reach or a short pull-back, retreat freezes where the gripper stops (with offset), leaving the
-workspace, resume and glide without a jump, staying stopped outside, orientation prediction, an
+workspace, resume and glide without a jump, staying stopped outside, `hold_while_pulling_away`
+(the target holds where the pull began, without it follows the hand until the stop, a short
+pull-back gives the hand back, a hand leaving within the hold leaves the held point as the last
+inside), orientation prediction, an
 offset that does not turn with the hand (Follow HOLD), a new offset while it runs,
 reset, skipped time counts in no rule, the measurement-age check; v2: defaults keep v1,
 time-to-reach look-ahead and cap, speed and uncertainty gates, standoff, smoothing bounds a jump but
