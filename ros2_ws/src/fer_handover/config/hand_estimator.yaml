@@ -112,11 +112,18 @@ handover_target:
     retreat_hold: 0.10             # s
     leave_horizon: 0.30            # s
     leave_speed: 0.05              # m/s
-    freeze_lead: 0.10              # s
+    # The arm needs about 0.28 s x its speed to stop (W1 on the robot: 44.5 mm at 155 mm/s, 48 mm at
+    # 175 mm/s). Robot test 23 December (D5 lever 2, R14), W1 at 156 mm/s: with 0.10 the frozen goal
+    # lay 16 mm ahead, the arm braked to 45 mm and drove 29 mm back to it; with 0.28 the goal lies
+    # 44 mm ahead, the same largest excursion, no way back. N4 and C5 (5-9 mm/s at the stop)
+    # unchanged within the scatter. Cost: the arm rests about 3 cm further along its motion. Was 0.10
+    # (still the C++ default).
+    freeze_lead: 0.28              # s
     # From the first sample of a retreat or leaving streak the target holds where it was instead of
     # following the leaving hand until the stop (retreat_hold); a streak that ends without a stop
-    # gives the hand back. Robot test 23 December (D5): Follow then builds up no command towards the
-    # leaving hand (N4: 11-17 mm excursion after the stop without it). false = as before.
+    # gives the hand back. Robot test 23 December (D5 lever 1, R13): Follow then builds up no
+    # command towards the leaving hand; drift after the stop N4 16.5 -> 7.3 mm, C5 11.9 -> 4.2 mm.
+    # false = as before (the C++ default).
     hold_while_pulling_away: true
     # Release: stopped and the goal point more than release_margin outside the box: track the
     # live hand again (Follow holds the arm while the goal is outside).
