@@ -93,9 +93,14 @@
                     <xacro:property name="sim_damp" value="${dyn['mu_viscous'] if str(env_damp) == 'none' else float(damp_list[0 if len(damp_list) == 1 else joint_num - 1])}"/>
                     <xacro:property name="sim_fric" value="${dyn['friction'] if str(env_fric) == 'none' else float(fric_list[0 if len(fric_list) == 1 else joint_num - 1])}"/>
 
+                    <!-- Joint friction loss as a near-hard constraint (MuJoCo default: solimp
+                         0.9 0.95 0.001 0.5 2, solref 0.02 1): a joint held under a torque below
+                         its friction loss sticks, as on the FER, instead of creeping. solref 0.004 s
+                         is 4 time steps at 1 ms. Applies to every MuJoCo run. -->
                     <modify_element type="joint" name="${prefix}joint${joint_num}"
                             damping="${sim_damp}"
                             frictionloss="${sim_fric}"
+                            solimpfriction="0.999 0.9999 0.001 0.5 2" solreffriction="0.004 1"
                             armature="${calc_armature}"/>
                 </xacro:macro>
 

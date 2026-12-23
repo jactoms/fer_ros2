@@ -96,6 +96,10 @@ The MuJoCo joint damping and friction loss come from upstream `dynamics.yaml` (`
 (one value for all joints, or 7 comma-separated). Unset, nothing changes. Example, damping off
 and a friction set identified for the FER (Panda) from measurements:
 `FER_SIM_DAMPING=0 FER_SIM_FRICTION=0.27,0.44,0.32,0.64,0.42,0.15,0.28`.
+The friction loss is a near-hard constraint (`solimpfriction="0.999 0.9999 0.001 0.5 2"`,
+`solreffriction="0.004 1"`; MuJoCo's default is softer): a held joint sticks, as on the FER,
+instead of creeping. Closest to the FER at the `conservative` profile:
+`FER_SIM_DAMPING=0,3.4,1.7,2.4,0.7,0,0 FER_SIM_FRICTION=0.78,0.51,0.64,0.97,0.67,0.3,0.55`.
 
 `hardware:=none` produces the plain upstream model. Upstream's own
 `ros2_control` argument must stay `false`.
