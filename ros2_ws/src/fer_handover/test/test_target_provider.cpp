@@ -72,6 +72,8 @@ TEST(TargetSettings, RejectsValuesOutOfRange)
   EXPECT_THROW(bad([](auto & s) { s.resume_distance = -0.01; }).validate(), std::invalid_argument);
   EXPECT_THROW(bad([](auto & s) { s.workspace_min.x() = 0.7; }).validate(), std::invalid_argument);
   EXPECT_THROW(bad([](auto & s) { s.horizon = -0.1; }).validate(), std::invalid_argument);
+  EXPECT_THROW(
+    bad([](auto & s) { s.exit_stop_distance = -0.01; }).validate(), std::invalid_argument);
   EXPECT_THROW(TargetProvider(bad([](auto & s) { s.resume_rate = 0.0; })), std::invalid_argument);
 }
 
@@ -584,6 +586,132 @@ TEST(TargetProvider, AHandLeavingWithinTheHoldLeavesTheHeldPointAsTheLastInside)
   EXPECT_LT((held - start).norm(), 0.008) << held.transpose();
   const auto [followed, start2] = last_inside(false);
   EXPECT_GT((followed - start2).norm(), 0.02) << followed.transpose();
+}
+
+/// Goal point Follow holds at the end of \p hands (its last goal inside the box), with the
+/// gripper fixed at \p gripper; \p stops counts the samples with reason LEFT.
+Eigen::Vector3d follow_holds(
+  TargetProvider & provider, const std::vector<HandState> & hands, const Eigen::Vector3d & gripper,
+  int * stops = nullptr)
+{
+  const TargetSettings & s = provider.settings();
+  Eigen::Vector3d last = gripper;
+  for (const HandState & h : hands)
+  {
+    const Target t = provider.update(h, gripper, Eigen::Vector3d::Zero());
+    const Eigen::Vector3d goal = t.position + s.offset;
+    if (
+      (goal.array() >= s.workspace_min.array()).all() &&
+      (goal.array() <= s.workspace_max.array()).all())
+    {
+      last = goal;
+    }
+    if (stops && t.reason == StopReason::LEFT)
+    {
+      ++*stops;
+    }
+  }
+  return last;
+}
+
+TargetSettings exit_settings(double distance)
+{
+  TargetSettings s;
+  s.offset = {0.0, 0.0, 0.10};
+  s.offset_turns = false;
+  s.hold_while_pulling_away = true;
+  s.exit_stop_distance = distance;
+  return s;
+}
+
+/// A hand that reaches to (0.55, 0, 0.35), then no data for 0.2 s, then 20 cm outside the box.
+std::vector<HandState> jump_after_a_gap()
+{
+  std::vector<HandState> hands;
+  for (int k = 0; k <= 40; ++k)
+  {
+    hands.push_back(hand_at(k * DT, {0.55 + 0.1 * (0.2 - k * DT), 0.0, 0.35}, {-0.1, 0.0, 0.0}));
+  }
+  for (int k = 0; k <= 60; ++k)
+  {
+    hands.push_back(hand_at(0.4 + k * DT, {0.80, 0.0, 0.35}));
+  }
+  return hands;
+}
+
+TEST(TargetProvider, AJumpOutOfTheWorkspaceStopsAtTheGripper)
+{
+  // C2: after a gap in the hand's data the estimate is outside at once, no stop rule has fired.
+  // Follow holds the last goal inside: the hand's from before the gap, 25 cm from the arm.
+  const Eigen::Vector3d gripper{0.31, 0.0, 0.45};
+  TargetProvider off{exit_settings(0.0)};
+  EXPECT_GT((follow_holds(off, jump_after_a_gap(), gripper) - gripper).norm(), 0.20);
+  TargetProvider on{exit_settings(0.05)};
+  int stops = 0;
+  EXPECT_LT((follow_holds(on, jump_after_a_gap(), gripper, &stops) - gripper).norm(), 1e-6);
+  EXPECT_GE(stops * DT, 0.10 - DT);  // long enough for Follow to see it
+  EXPECT_LE(stops * DT, 0.10 + 2 * DT);
+}
+
+TEST(TargetProvider, AFastExitStopsAtTheGripper)
+{
+  // C2: at 2 m/s the hand is outside before retreat_hold has passed; the gripper is still far.
+  const Eigen::Vector3d gripper{0.31, 0.0, 0.45};
+  std::vector<HandState> hands;
+  for (int k = 0; k <= 60; ++k)
+  {
+    const double t = k * DT;
+    hands.push_back(
+      hand_at(t, {0.50 + 2.0 * std::max(0.0, t - 0.1), 0.0, 0.35}, {t > 0.1 ? 2.0 : 0.0, 0, 0}));
+  }
+  TargetProvider off{exit_settings(0.0)};
+  EXPECT_GT((follow_holds(off, hands, gripper) - gripper).norm(), 0.15);
+  TargetProvider on{exit_settings(0.05)};
+  EXPECT_LT((follow_holds(on, hands, gripper) - gripper).norm(), 1e-6);
+}
+
+TEST(TargetProvider, AnExitNearTheGripperIsLeftToFollow)
+{
+  // The arm is at the hand: the last goal inside is as good as the frozen one, nothing changes.
+  TargetProvider provider{exit_settings(0.05)};
+  int stops = 0;
+  follow_holds(provider, jump_after_a_gap(), {0.55, 0.0, 0.45}, &stops);
+  EXPECT_EQ(stops, 0);
+}
+
+TEST(TargetProvider, AReachFromOutsideIsNoExit)
+{
+  // The normal start: outside, then in, with a goal that flickers by 5 mm across the wall.
+  TargetProvider provider{exit_settings(0.05)};
+  int stops = 0;
+  std::vector<HandState> hands;
+  for (int k = 0; k <= 200; ++k)
+  {
+    const double x = 0.70 - 0.15 * k * DT + (k % 2 ? 0.005 : 0.0);
+    hands.push_back(hand_at(k * DT, {x, 0.0, 0.35}, {-0.15, 0.0, 0.0}));
+  }
+  follow_holds(provider, hands, {0.31, 0.0, 0.45}, &stops);
+  EXPECT_EQ(stops, 0);
+}
+
+TEST(TargetProvider, AHandBackAfterAnExitStopIsFollowedAgain)
+{
+  TargetProvider provider{exit_settings(0.05)};
+  const Eigen::Vector3d gripper{0.31, 0.0, 0.45};
+  follow_holds(provider, jump_after_a_gap(), gripper);
+  const Eigen::Vector3d hand{0.45, 0.0, 0.35};
+  const Target t = run(provider, 0.71, 0.05, hand, Eigen::Vector3d::Zero(), gripper);
+  EXPECT_EQ(t.mode, TargetMode::TRACKING);
+  EXPECT_LT((t.position - hand).norm(), 1e-6);
+  // A second exit stops again.
+  int stops = 0;
+  std::vector<HandState> hands;
+  for (int k = 0; k <= 40; ++k)
+  {
+    hands.push_back(hand_at(0.80 + k * DT, {0.80, 0.0, 0.35}));
+  }
+  EXPECT_LT((follow_holds(provider, hands, gripper, &stops) - gripper).norm(), 1e-6);
+  EXPECT_GT(stops, 0);
 }
 
 Target far_step(TargetProvider & provider, const HandState & hand)

@@ -15,7 +15,7 @@
 // parameters (follow_workspace_min/max, follow_workspace_reach_center/radius of <workspace_from>),
 // so the box is defined in one place only. Until they are read, nothing is published.
 //   ~/state  std_msgs/Float64MultiArray  [t, mode (0 tracking, 1 stopped, 2 resuming),
-//                                         reason (0 none, 1 retreat, 2 leaving), weight,
+//                                         reason (0 none, 1 retreat, 2 leaving, 3 left), weight,
 //                                         distance, radial_speed, horizon, gate, lead,
 //                                         away_speed]
 // Anticipation v2 (optional, see core/target_provider): look-ahead from the time to reach, the
@@ -96,6 +96,8 @@ const char * reason_name(StopReason reason)
       return " (hand retreating)";
     case StopReason::LEAVING:
       return " (hand predicted to leave the workspace)";
+    case StopReason::LEFT:
+      return " (hand left the workspace without a stop)";
   }
   return "";
 }
@@ -193,6 +195,9 @@ public:
       s.gate_speed_high, s.gate_uncertainty, s.standoff, s.target_max_speed,
       s.target_max_acceleration, s.max_lead, s.cv_horizon_max,
       s.retreat_reference == RetreatReference::BASE ? "base axis (v1)" : "person direction");
+    RCLCPP_INFO(
+      get_logger(), "handover_target: exit_stop_distance %.3f m%s", s.exit_stop_distance,
+      s.exit_stop_distance > 0.0 ? "" : " (off)");
     offset_.on_change(
       [this](const Offset & o)
       {
@@ -221,6 +226,7 @@ private:
     s.freeze_lead = declare_parameter("freeze_lead", s.freeze_lead);
     s.hold_while_pulling_away =
       declare_parameter("hold_while_pulling_away", s.hold_while_pulling_away);
+    s.exit_stop_distance = declare_parameter("exit_stop_distance", s.exit_stop_distance);
     s.release_margin = declare_parameter("release_margin", s.release_margin);
     s.resume_distance = declare_parameter("resume_distance", s.resume_distance);
     s.resume_hold = declare_parameter("resume_hold", s.resume_hold);

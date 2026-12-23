@@ -14,6 +14,8 @@ namespace
 constexpr double EPS = 1e-9;
 constexpr double WALL_MARGIN = 0.005;  // m, a frozen goal point stays this far inside the workspace
 
+constexpr double EXIT_HOLD = 0.10;  // s, a LEFT stop's target is sent at least this long
+
 void require(bool ok, const std::string & what)
 {
   if (!ok)
@@ -40,6 +42,7 @@ void TargetSettings::validate() const
     "workspace_min must be below workspace_max on every axis");
   require(workspace_reach_center.allFinite(), "workspace_reach_center must be finite");
   require(freeze_lead >= 0.0, "freeze_lead must be >= 0");
+  require(exit_stop_distance >= 0.0, "exit_stop_distance must be >= 0");
   require(release_margin >= 0.0, "release_margin must be >= 0");
   require(resume_distance >= 0.0, "resume_distance must be >= 0");
   require(resume_hold >= 0.0, "resume_hold must be >= 0");
@@ -79,6 +82,8 @@ void TargetProvider::reset()
   retreat_time_ = leave_time_ = resume_time_ = 0.0;
   glide_ = 0.0;
   pull_held_ = false;
+  sent_inside_ = false;
+  exit_hold_ = 0.0;
   smooth_offset_.setZero();
   smooth_speed_ = 0.0;
   smooth_started_ = false;
@@ -307,7 +312,14 @@ Target TargetProvider::update(
 
   Eigen::Vector3d position = live_position;
   Eigen::Quaterniond orientation = live_orientation;
-  const bool released = mode_ != TargetMode::TRACKING && !inside(goal, s.release_margin);
+  // Outside without a stop before it: Follow would go on to the last goal point it saw inside. If
+  // that is far from the gripper, stop here first; the frozen point is kept until Follow has it.
+  const bool outside = !inside(goal, s.release_margin);
+  const bool left = s.exit_stop_distance > 0.0 && outside && sent_inside_ &&
+                    mode_ != TargetMode::STOPPED &&
+                    (last_inside_ - gripper).norm() > s.exit_stop_distance;
+  exit_hold_ = std::max(0.0, exit_hold_ - dt);
+  const bool released = mode_ != TargetMode::TRACKING && outside && !left && exit_hold_ <= EPS;
   if (mode_ == TargetMode::RESUMING && !released)
   {
     glide_ = std::min(1.0, glide_ + s.resume_rate * dt);
@@ -325,13 +337,18 @@ Target TargetProvider::update(
     mode_ = TargetMode::TRACKING;
     reason_ = StopReason::NONE;
   }
-  else if (mode_ != TargetMode::STOPPED && started_ && (retreat || leave))
+  else if (mode_ != TargetMode::STOPPED && started_ && (retreat || leave || left))
   {
     // Freeze so that the goal point lies about where the arm comes to rest, but inside the
     // workspace: Follow ignores a goal outside it and would go on to the last one inside, which is
     // the retreating hand's.
     mode_ = TargetMode::STOPPED;
     reason_ = retreat ? StopReason::RETREAT : StopReason::LEAVING;
+    if (left)
+    {
+      reason_ = StopReason::LEFT;
+    }
+    exit_hold_ = left ? EXIT_HOLD : 0.0;
     frozen_orientation_ = orientation;
     frozen_position_ =
       into_workspace(gripper + gripper_velocity * s.freeze_lead) - goal_offset(frozen_orientation_);
@@ -358,6 +375,18 @@ Target TargetProvider::update(
     orientation = pull_orientation_;
   }
   started_ = true;
+
+  // What Follow holds once the goal point is outside: the last one sent inside.
+  const Eigen::Vector3d sent = position + goal_offset(orientation);
+  if (inside(sent, 0.0))
+  {
+    last_inside_ = sent;
+    sent_inside_ = sent_inside_ || in_workspace;
+  }
+  if (outside && mode_ == TargetMode::TRACKING)
+  {
+    sent_inside_ = false;  // handled: Follow holds near the gripper; armed again inside
+  }
 
   Target out;
   out.position = position;

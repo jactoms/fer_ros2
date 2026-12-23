@@ -43,6 +43,11 @@ struct TargetSettings
   /// it), and a hand that leaves the box within retreat_hold leaves the held point, not the edge,
   /// as the last goal inside. false = follow the hand until the stop (before 23 December).
   bool hold_while_pulling_away{false};
+  /// m, the goal point leaves the workspace without a stop before it (faster than retreat_hold, or
+  /// a jump of the estimate after a gap in the hand's data) while the last goal point sent inside
+  /// is further than this from the gripper: stop where the gripper comes to rest, or Follow would
+  /// drive to that last goal. 0 = off.
+  double exit_stop_distance{0.0};
   /// m, STOPPED or RESUMING with the goal point this far outside the box: back to TRACKING
   /// (Follow holds the arm itself while the goal is outside).
   double release_margin{0.02};
@@ -117,6 +122,7 @@ enum class StopReason
   NONE = 0,
   RETREAT = 1,  ///< the hand moves away from the robot
   LEAVING = 2,  ///< the goal point is predicted to leave the workspace
+  LEFT = 3,     ///< the goal point has left the workspace without a stop (exit_stop_distance)
 };
 
 struct Target
@@ -162,6 +168,11 @@ struct Target
 /// `hold_while_pulling_away`, holds where it was at the streak's first sample), but
 /// `Target::pulling_away` says that its velocity must not be fed forward: the arm answers with a
 /// delay, so it would carry out that velocity after the target has stopped (measured: 37 mm).
+///
+/// With `exit_stop_distance` > 0 also when the goal point is more than `release_margin` outside the
+/// workspace without a stop before it and the last goal point sent inside lies further than that
+/// from the gripper (LEFT). The frozen target is then kept for at least 0.1 s, so that Follow sees
+/// it, before the release below.
 ///
 /// RESUMING: entered from STOPPED once, for `resume_hold` in a row, the goal point is inside
 /// the box and no more than `resume_distance` further from the base axis than the closest it has
@@ -238,6 +249,10 @@ private:
   bool pull_held_{false};  ///< hold_while_pulling_away: the target is held at pull_*_
   Eigen::Vector3d pull_position_{Eigen::Vector3d::Zero()};
   Eigen::Quaterniond pull_orientation_{Eigen::Quaterniond::Identity()};
+  bool sent_inside_{false};  ///< exit_stop_distance: a goal point inside has been sent since the
+                             ///< hand was last outside
+  Eigen::Vector3d last_inside_{Eigen::Vector3d::Zero()};  ///< the last goal point sent inside
+  double exit_hold_{0.0};  ///< s the target of a LEFT stop is still kept
   // v2
   Eigen::Vector3d last_live_{Eigen::Vector3d::Zero()};  ///< live target before smoothing
   Eigen::Vector3d last_velocity_{Eigen::Vector3d::Zero()};

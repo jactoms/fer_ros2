@@ -125,6 +125,12 @@ handover_target:
     # command towards the leaving hand; drift after the stop N4 16.5 -> 7.3 mm, C5 11.9 -> 4.2 mm.
     # false = as before (the C++ default).
     hold_while_pulling_away: true
+    # The hand leaves the workspace without a stop before it (faster than retreat_hold, or a jump
+    # after a gap in its data) while the last goal point sent inside is further than this from the
+    # gripper: the target stops where the gripper comes to rest; else Follow drives to that last
+    # goal (C2). 0 = off (the C++ default). Unit-tested only, not yet run in simulation or on the
+    # robot; try 0.05.
+    exit_stop_distance: 0.0        # m
     # Release: stopped and the goal point more than release_margin outside the box: track the
     # live hand again (Follow holds the arm while the goal is outside).
     release_margin: 0.02           # m

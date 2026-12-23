@@ -125,6 +125,11 @@ and d = |g − gripper|.
   the box during the hold leaves the held point as the last one inside. Without it the position
   follows the hand until the stop. After such a still phase the node starts its velocity
   estimate afresh: the jump back to the live hand gives no velocity.
+- **Left** (`exit_stop_distance`, 0 = off): g more than `release_margin` outside the box without a
+  stop before it (a fast hand, or a jump after a gap in its data), and the last goal point sent
+  inside further than this from the gripper: the target freezes where the gripper comes to rest
+  and is kept for at least 0.1 s; otherwise Follow would drive to that last goal point. Unit-tested,
+  not yet run in simulation or on the robot.
 - **Resume**: g inside the box and no more than `resume_distance` (1 cm) further from the base
   axis than the closest it has been, for `resume_hold` (0.3 s) — the hand holds still or comes
   back (positions, not the velocity estimate, whose noise at rest is ±0.05 m/s): the target glides from the frozen pose to the live one at
